@@ -34,6 +34,7 @@ import { classifyReply, finalAnswerText, ReplyHold } from "./hold.ts";
 import { createDocStore, type DocStore } from "./documents/store.ts";
 import { readPageTool } from "./tools/readPage.ts";
 import { searchTool } from "./tools/search.ts";
+import { RERANK_CHARS, RERANK_DEPTH, type PageScoring } from "./documents/rerank.ts";
 import { lineItemTool } from "./tools/lineItem.ts";
 import { formatListing, identify } from "./tools/listFiles.ts";
 import { outlineTool } from "./tools/outline.ts";
@@ -143,6 +144,8 @@ export interface EngineOptions {
   readMinPages?: number;
   /** The read check also covers an answer given with no search at all (default off; READ_SEARCH_FIRST=on): the model is asked to search first. */
   readSearchFirst?: boolean;
+  /** The page scorer for `search` (PAGE_RERANK=on, src/pageScorer.ts). Undefined (default): `search` is exactly as it always was. */
+  pageRerank?: PageScoring;
   /** What was found in the skills folder at startup (src/skills/catalog.ts). Offered to the model only when file tools are on and there is a valid skill; without either, the prompt and the tools are exactly what they were before skills. */
   skills?: SkillCatalog;
   /** Extra fields for the session_start record (harness version, node, provider, workspace, ...). */
@@ -290,7 +293,12 @@ export function createEngine(opts: EngineOptions): Engine {
           readFileTool(workspace),
           outlineTool(docs),
           ...(opts.statementTool === true ? [lineItemTool(docs, visits)] : []),
-          searchTool(docs, visits),
+          searchTool(
+            docs,
+            visits,
+            undefined,
+            opts.pageRerank ? { scorer: opts.pageRerank, question: () => currentQuestion, onEvent: (type, data) => record(type, data), note: (line) => out.line(dim(line)) } : undefined,
+          ),
           readPageTool(docs, undefined, visits),
         ]
       : []),
@@ -332,6 +340,7 @@ export function createEngine(opts: EngineOptions): Engine {
     calcShape: opts.calcShape,
     reasoning: { history: reasoning.history, thinkingOffSwitch: reasoning.thinkingOff ?? null },
     tools: tools.map((t) => t.name),
+    ...(opts.pageRerank ? { pageRerank: { depth: RERANK_DEPTH, chars: RERANK_CHARS } } : {}),
     // Tool descriptions are part of every model call, so the catalog text is recorded: with the system prompt, the tools and the messages the log rebuilds each call.
     ...(opts.skills
       ? {

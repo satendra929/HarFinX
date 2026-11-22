@@ -12,6 +12,7 @@ import { reasoningProfile } from "./reasoning.ts";
 import { friendlyError } from "./errors.ts";
 import { serverContext } from "./ollamaContext.ts";
 import { createEngine, dim } from "./engine.ts";
+import { createPageScorer } from "./pageScorer.ts";
 import { discoverSkills } from "./skills/catalog.ts";
 import { skillsBanner } from "./skills/listing.ts";
 
@@ -47,6 +48,16 @@ async function main(): Promise<void> {
   const modelIsLocal = cfg.provider === "ollama" && isLoopbackUrl(cfg.ollamaBaseUrl);
   const filesEnabled = modelIsLocal || cfg.allowCloudFiles;
 
+  // PAGE_RERANK=on: `search` re-ranks its pages with the chat model itself. Only with a model on this machine and file tools on.
+  let pageRerank: ReturnType<typeof createPageScorer> | undefined;
+  if (cfg.pageRerank) {
+    if (cfg.provider === "ollama" && modelIsLocal && filesEnabled) {
+      pageRerank = createPageScorer({ baseUrl: cfg.ollamaBaseUrl, modelId: () => modelId, scoringOff: (id) => reasoningProfile("ollama", undefined, id).scoringOff });
+    } else {
+      console.log(dim("PAGE_RERANK=on is ignored: it needs a local Ollama model and file tools."));
+    }
+  }
+
   const version = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "package.json"), "utf8")).version;
   const engine = createEngine({
     provider: cfg.provider,
@@ -63,6 +74,7 @@ async function main(): Promise<void> {
     figureFallback: cfg.figureFallback,
     readMinPages: cfg.readMinPages,
     readSearchFirst: cfg.readSearchFirst,
+    ...(pageRerank ? { pageRerank } : {}),
     fileListFirst: cfg.fileListFirst,
     context: cfg.context,
     chat: !parsed.prompt,

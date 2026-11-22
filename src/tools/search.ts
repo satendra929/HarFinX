@@ -8,13 +8,18 @@ import { buildIndex, tokenize, type PageIndex } from "../documents/search.ts";
 import { cleanQuery } from "../documents/query.ts";
 import type { PageVisits } from "../documents/visits.ts";
 import { findSection, outlineOf, type Outline } from "../documents/outline.ts";
+import { RERANK_DEPTH, extractOf, orderPages, questionForScoring, type SearchRerank } from "../documents/rerank.ts";
 
 const TOP = 5;
 const MAX_QUERY_CHARS = 200;
 // No digits, as with the guard's text: the model may repeat it.
 const REPEATED = "[this is the same search as an earlier one in this question, so the pages are the same: read one of them, or search for different words, or call outline]";
 
-export function searchTool(docs: DocStore, visits?: PageVisits, build: (pages: readonly string[]) => Outline = outlineOf): AgentTool<any> {
+/**
+ * `rerank` (PAGE_RERANK=on, src/documents/rerank.ts): BM25's top pages are scored by the chat model and the best five are shown.
+ * Without it, or when scoring fails, the tool shows exactly BM25's own top five, as it always did.
+ */
+export function searchTool(docs: DocStore, visits?: PageVisits, build: (pages: readonly string[]) => Outline = outlineOf, rerank?: SearchRerank): AgentTool<any> {
   const indexes = new WeakMap<ParsedPdf, PageIndex>(); // one index per parsed document, built on first search
   return {
     name: "search",
@@ -66,7 +71,23 @@ export function searchTool(docs: DocStore, visits?: PageVisits, build: (pages: r
       const cleaned = cleanQuery(query);
       // The same search twice in one question (same words in any order, same section) returns the same pages: the model is told.
       const repeated = visits?.searchedBefore(params.path, `${wanted.toLowerCase()}|${[...new Set(tokenize(cleaned))].sort().join(" ")}`) ?? false;
-      const hits = index.search(cleaned, TOP, range);
+      let hits = index.search(cleaned, rerank ? RERANK_DEPTH : TOP, range);
+      if (rerank) {
+        const candidates = hits;
+        hits = candidates.slice(0, TOP); // BM25's own order, kept whenever scoring is not possible
+        const question = questionForScoring(rerank.question());
+        if (candidates.length > 1 && question) {
+          const res = await rerank.scorer.score(question, candidates.map((h) => extractOf(doc.pages[h.page - 1] ?? "", h.snippet)), signal);
+          const event = { path: params.path, query, candidates: candidates.map((h) => h.page), ms: res.ms };
+          if (!res.ok && res.note) rerank.note?.(res.note);
+          if (res.ok) {
+            if (res.cached < res.scores.length) rerank.note?.(`ranked ${res.scores.length} matching pages by fit to the question in ${(res.ms / 1000).toFixed(1)} s`);
+            hits = orderPages(candidates, res.scores, TOP);
+            // significant digits, not decimals: tiny scores decide the order among the "no" pages
+            rerank.onEvent?.("page_rerank", { ...event, scores: res.scores.map((s) => Number(s.toPrecision(3))), plainShown: candidates.slice(0, TOP).map((h) => h.page), shown: hits.map((h) => h.page), cached: res.cached });
+          } else rerank.onEvent?.("page_rerank_error", { ...event, error: res.error });
+        }
+      }
       const where = !wanted ? "" : range ? `, section ${sectionId} p.${range.from}${range.to > range.from ? "-" + range.to : ""}` : `; section "${wanted.replace(/["\[\]]/g, "")}" not found, whole file searched`;
       const head = `[search "${query}" in ${params.path} (${index.pages} pages)${where}]${repeated ? "\n" + REPEATED : ""}`;
       const base = { path: params.path, query, ...(wanted ? { section: wanted, range: range ?? null, sectionFound: !!range } : {}) };

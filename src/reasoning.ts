@@ -24,6 +24,12 @@ export interface ReasoningProfile {
    * Undefined: the provider has no such switch here, and the retry is a plain second attempt.
    */
   thinkingOff?: Record<string, unknown>;
+  /**
+   * Extra top-level fields of Ollama's NATIVE chat route that switch thinking off for a one-token scoring call with no tools
+   * (the page re-rank, src/pageScorer.ts). Set only for families where this was validated; undefined means the family is not
+   * scored. Separate from `thinkingOff`, which is for the OpenAI-compatible route and the retry after an answerless reply.
+   */
+  scoringOff?: Record<string, unknown>;
 }
 
 const PROFILES: Record<Provider, ReasoningProfile> = {
@@ -41,7 +47,9 @@ const PROFILES: Record<Provider, ReasoningProfile> = {
  * return an empty reply after a tool result. The one retry is a plain second attempt instead.
  */
 const FAMILY_PROFILES: { provider: Provider; prefix: RegExp; profile: ReasoningProfile }[] = [
-  { provider: "ollama", prefix: /^gemma/i, profile: { history: "drop", historyAdjustable: true } },
+  // `think: false` on the native route worked in thousands of one-token scoring calls in an offline test with no empty replies;
+  // the empty reply after a tool result concerns tool turns, which a scoring call does not have.
+  { provider: "ollama", prefix: /^gemma/i, profile: { history: "drop", historyAdjustable: true, scoringOff: { think: false } } },
 ];
 
 /**

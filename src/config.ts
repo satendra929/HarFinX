@@ -27,6 +27,8 @@ export interface Config {
   readMinPages: number;
   /** READ_SEARCH_FIRST=on (default off): also ask for a search when a long answer was given with no search in the question and the conversation is about a file. Costs a second reply and a search; no measured quality gain yet. */
   readSearchFirst: boolean;
+  /** PAGE_RERANK=on (default off): `search` asks the chat model to re-rank BM25's top ten pages and shows the best five (src/documents/rerank.ts). Local Ollama model and file tools only; costs about 5 seconds per search. */
+  pageRerank: boolean;
   /** SKILLS_DIR (default "skills", inside the project; "off" disables): the folder of skills (src/skills/). */
   skillsDir: string;
   /** SKILLS_DIR was set by the user, so a missing folder is said at startup instead of ignored. */
@@ -134,6 +136,7 @@ export function loadConfig(overrides: { model?: string } = {}): Config {
     figureFallback: env.FIGURE_FALLBACK?.trim().toLowerCase() === "warn" ? "warn" : "redact",
     readMinPages: parseReadMinPages(env.READ_MIN_PAGES),
     readSearchFirst: env.READ_SEARCH_FIRST?.trim().toLowerCase() === "on",
+    pageRerank: env.PAGE_RERANK?.trim().toLowerCase() === "on",
     skillsDir: env.SKILLS_DIR?.trim() || "skills",
     skillsDirExplicit: !!env.SKILLS_DIR?.trim(),
     reasoningHistory,
