@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Ledger } from "../src/provenance.ts";
-import { gateText, redactUncited, repairMessage, splitSentences, untracedWarning } from "../src/gate.ts";
+import { firstDraftWins, gateText, redactUncited, repairMessage, splitSentences, untracedWarning, type DraftOutcome } from "../src/gate.ts";
 
 function page(l: Ledger, n: number, lines: string[]): void {
   l.addSource(`f.pdf p.${n}`, lines.join("\n"), { file: "f.pdf", page: n, pageLines: lines, lineOffset: 0 });
@@ -60,7 +60,7 @@ test("redactUncited: the first sentence going is reported; nothing left is withh
   assert.deepEqual([a.text, a.firstRemoved, a.removed], ["Net income was 5,921.", true, 1]);
   const b = redactUncited("Net sales were 99,999.", l);
   assert.deepEqual([b.text, b.withheld], ["", true]);
-  assert.deepEqual(redactUncited("Net sales were 32,765 in 2022.", l), { text: "Net sales were 32,765 in 2022.", removed: 0, withheld: false, firstRemoved: false });
+  assert.deepEqual(redactUncited("Net sales were 32,765 in 2022.", l), { text: "Net sales were 32,765 in 2022.", removed: 0, withheld: false, firstRemoved: false, answerKept: true });
   const c = redactUncited("## Sales\nNet sales were 99,999.\n## Income\nNet income was 5,921.", l);
   assert.equal(c.text, "## Income\nNet income was 5,921.");
 });
@@ -76,4 +76,44 @@ test("redactUncited: an unpaired bold or code mark left by a cut is dropped; a s
 test("untracedWarning: the line of FIGURE_FALLBACK=warn names the figures once each", () => {
   const w = untracedWarning([{ raw: "5.6%", sentence: "a", reason: "x" }, { raw: "5.6%", sentence: "b", reason: "x" }, { raw: "$9", sentence: "c", reason: "x" }]);
   assert.match(w, /^\[check\] 2 figures not traced to your file, your question or the calculator: 5\.6%, \$9\. Verify them against the source\.$/);
+});
+
+test("redactUncited.answerKept: the first sentence that holds a figure decides; a heading or a preamble without a figure does not", () => {
+  const l = ledger();
+  assert.equal(redactUncited("32,765\n\nThis is based on total debt of 99,999 in 2022.", l).answerKept, true); // the answer line is cited, the explanation goes
+  assert.equal(redactUncited("32,765\n\nThis is based on total debt of 99,999 in 2022.", l).text, "32,765");
+  assert.equal(redactUncited("Net sales were 99,999.\n\nNet income was 5,921.", l).answerKept, false); // the first figure is the one that fails
+  assert.equal(redactUncited("## Net sales\nBased on the income statement, net sales were 99,999. Net income was 5,921.", l).answerKept, false); // a heading and a preamble hold no figure
+  assert.equal(redactUncited("The filing does not state it.", l).answerKept, true); // no figure at all: nothing to lose
+  assert.equal(redactUncited("In 2022 net sales were 32,765. Net income was 99,999.", l).answerKept, true); // the year is not a figure; the first figure is cited
+  assert.equal(redactUncited("| Net sales | 99,999 |\n| Net income | 5,921 |", l).answerKept, false); // a table row counts as a sentence
+});
+
+test("firstDraftWins: the first draft is chosen only when it is clean, or keeps its direct answer while the second shows nothing or has lost its own", () => {
+  const o = (w: boolean, k: boolean, c = false): DraftOutcome => ({ withheld: w, answerKept: k, clean: c });
+  assert.equal(firstDraftWins(o(false, true, true), o(false, true)), true); // nothing to leave out, whatever the second draft shows
+  assert.equal(firstDraftWins(o(false, true), o(true, false)), true); // the second is withheld
+  assert.equal(firstDraftWins(o(false, true), o(false, false)), true); // the second lost its answer
+  assert.equal(firstDraftWins(o(false, true), o(false, true)), false); // a tie: the second stays
+  assert.equal(firstDraftWins(o(false, false), o(true, false)), false); // a stub without the answer is not chosen: the second stays
+  assert.equal(firstDraftWins(o(true, false), o(false, false)), false); // the first is withheld
+  assert.equal(firstDraftWins(o(true, true), o(true, false)), false); // a withheld first draft never wins, whatever its other flag says (defensive: the two cannot disagree in real data)
+});
+
+test("redactUncited.answerKept: a figure repeated from the question is not the answer; a cited heading that the cleanup drops is not a kept answer", () => {
+  const l = ledger();
+  l.addUser("Tell me about the $500 million notes.");
+  const q = "Tell me about the $500 million notes.";
+  const a = redactUncited("You asked about the $500 million notes. Net sales were 99,999.", l, q);
+  assert.equal(a.text, "You asked about the $500 million notes."); // what is left is the question's own figure
+  assert.equal(a.answerKept, false); // so the direct answer is gone
+  assert.equal(redactUncited("## Net sales: 32,765\nNet income was 99,999.", l).answerKept, false); // the heading is dropped with nothing under it: nothing is kept
+  assert.equal(redactUncited("## Net sales: 32,765\nNet income was 5,921.", l).answerKept, true);
+});
+
+test("redactUncited.answerKept: the heading that holds the answer is dropped by the cleanup while other text survives: the answer is not kept", () => {
+  const l = ledger();
+  const r = redactUncited("## Net sales: 32,765\nNet income was 99,999.\n## Other\nNet income was 5,921.", l);
+  assert.equal(r.text, "## Other\nNet income was 5,921.");
+  assert.equal(r.answerKept, false); // 32,765 is gone with its heading, whatever else is left
 });

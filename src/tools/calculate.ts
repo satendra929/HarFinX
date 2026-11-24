@@ -4,7 +4,7 @@
 // about inputs it cannot trace and writes nothing: the engine records the results from `details` (calcOf).
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { CATEGORIES, FUNCTIONS, FUNCTION_MAP, helpText } from "../calc/functions.ts";
-import { runProgram, type StepInput } from "../calc/evaluate.ts";
+import { PERIOD_DAYS, PERIOD_DAYS_MAX, PERIOD_DAYS_MIN, runProgram, type StepInput } from "../calc/evaluate.ts";
 import { parse, timesHundred } from "../calc/parse.ts";
 import { CalcError, ENGINE, ROUNDING } from "../calc/num.ts";
 import { Ledger, classify, extractNumbers, normalise } from "../provenance.ts";
@@ -28,6 +28,9 @@ const EXAMPLE_EXPR = 'Example: inputs {"sales":"11,503","op":"1,306"}, expr "op 
 const QUOTE = "Quote the returned `shown` values exactly.";
 
 const INPUTS_SCHEMA = { type: "object", additionalProperties: { type: "string" }, description: "name -> number copied exactly as printed in the source" };
+const PERIOD_DAYS_SCHEMA = { type: "number", minimum: PERIOD_DAYS_MIN, maximum: PERIOD_DAYS_MAX, description: "Days the period covers, for days-based ratios (365 = a year); use the name period_days in expressions" };
+const DAY_FUNCTION = /^(?:dso|dio|dpo)_(?:ending|average)$/;
+const DAYS_NOTE = "if this is a days ratio, dso, dio and dpo (each _ending or _average) compute it; for a part of a year give period_days, which they also take as their last argument.";
 const HELP_SCHEMA = { type: "string", description: "A function name or category (" + CATEGORIES.join(", ") + ") to list definitions instead of calculating" };
 
 interface Params {
@@ -36,6 +39,7 @@ interface Params {
   expr?: string;
   dp?: number;
   pct?: boolean;
+  period_days?: number | string;
   help?: string;
 }
 
@@ -44,7 +48,7 @@ export interface CalcRecord {
   inputs: string[];
   /** The inputs with their names, as given (the literals are the same as in `inputs`). */
   named: { name: string; literal: string }[];
-  steps: { name: string; expr: string; value: string; shown: string; pct: boolean; calls: string[]; literals: string[] }[];
+  steps: { name: string; expr: string; value: string; shown: string; pct: boolean; calls: string[]; literals: string[]; periodDays?: string }[];
 }
 
 /**
@@ -60,7 +64,7 @@ export function calcOf(result: unknown): CalcRecord {
   const steps = Array.isArray(d?.steps)
     ? d.steps
         .filter((s) => typeof s?.name === "string" && typeof s?.value === "string" && typeof s?.shown === "string")
-        .map((s) => ({ name: s.name, expr: typeof s.expr === "string" ? s.expr : "", value: s.value, shown: s.shown, pct: s.pct === true, calls: strings(s.calls), literals: strings(s.literals) }))
+        .map((s) => ({ name: s.name, expr: typeof s.expr === "string" ? s.expr : "", value: s.value, shown: s.shown, pct: s.pct === true, calls: strings(s.calls), literals: strings(s.literals), ...(typeof s.periodDays === "string" ? { periodDays: s.periodDays } : {}) }))
     : [];
   return { inputs, named, steps };
 }
@@ -87,6 +91,7 @@ export function calculateTool(ledger: Ledger, shape: CalcShape = "steps"): Agent
                 additionalProperties: false,
               },
             },
+            period_days: PERIOD_DAYS_SCHEMA,
             help: HELP_SCHEMA,
           },
           additionalProperties: false,
@@ -98,6 +103,7 @@ export function calculateTool(ledger: Ledger, shape: CalcShape = "steps"): Agent
             expr: { type: "string", description: "Expression using input names, e.g. avg(a/b, c/d) * 100" },
             dp: { type: "integer", minimum: 0, maximum: 12, description: "Decimal places to show" },
             pct: { type: "boolean", description: "Show as a percent (value x 100 with %)" },
+            period_days: PERIOD_DAYS_SCHEMA,
             help: HELP_SCHEMA,
           },
           additionalProperties: false,
@@ -115,9 +121,16 @@ export function calculateTool(ledger: Ledger, shape: CalcShape = "steps"): Agent
       const steps: StepInput[] | undefined = shape === "steps" ? params.steps : typeof params.expr === "string" ? [{ name: "result", expr: params.expr, dp: params.dp, pct: params.pct }] : undefined;
       if (!steps) throw new Error(shape === "steps" ? "give `steps` (or `help`)" : "give `expr` (or `help`)");
 
+      let periodDays: string | undefined;
+      if (params.period_days !== undefined) {
+        const text = typeof params.period_days === "string" ? params.period_days.trim() : typeof params.period_days === "number" ? String(params.period_days) : "";
+        // Plain digits with at most two decimals ("182", "182.5"): no exponent, hex, sign or float noise such as 100.30000000000001.
+        if (!/^\d{1,3}(?:\.\d{1,2})?$/.test(text)) throw new Error(`${PERIOD_DAYS} must be a number from ${PERIOD_DAYS_MIN} to ${PERIOD_DAYS_MAX} with at most two decimals (365 is a full year)`);
+        periodDays = text;
+      }
       let run;
       try {
-        run = runProgram(params.inputs ?? {}, steps);
+        run = runProgram(params.inputs ?? {}, steps, { periodDays });
       } catch (e) {
         if (e instanceof CalcError) throw new Error(e.message); // the model sees the message and can correct itself
         throw e;
@@ -128,7 +141,7 @@ export function calculateTool(ledger: Ledger, shape: CalcShape = "steps"): Agent
       for (const i of run.inputs) {
         const t = extractNumbers(normalise(i.literal));
         if (t.length === 1 && classify(t[0], ledger).cls === "X") {
-          warnings.push(`input "${i.name}" = "${i.literal}" was not found in the file text you have read or in the question. Copy it exactly as printed, or read the file first.`);
+          warnings.push(`input "${i.name}" = "${i.literal}" was not found in the file text you have read or in the question. Copy it exactly as printed, or read the file first.${/(?:^|_)days?(?:_|$)/i.test(i.name) ? ` If it is the number of days the period covers, give it as ${PERIOD_DAYS} (an argument of calculate), not as an input.` : ""}`);
         }
       }
       for (const s of run.steps) {
@@ -164,7 +177,10 @@ export function calculateTool(ledger: Ledger, shape: CalcShape = "steps"): Agent
       for (const s of run.steps) lines.push(`${s.name} = ${s.shown}   [${s.expr} = ${s.full}]`);
       const used = [...new Set(run.steps.flatMap((s) => s.calls))].map((n) => FUNCTION_MAP.get(n)).filter((f) => f !== undefined);
       if (used.length) lines.push("definitions: " + used.map((f) => `${f.sig} = ${f.definition}`).join("; "));
+      if (run.steps.some((s) => s.periodDays !== undefined)) lines.push(`${PERIOD_DAYS} = ${run.steps.find((s) => s.periodDays !== undefined)!.periodDays} (the days the period covers: say so in the answer)`);
       for (const w of warnings) lines.push(`WARNING: ${w}`);
+      // A hand-written days ratio: say once that named functions exist for it (a structural test of the expression, never of any wording).
+      if (run.steps.some((s) => !s.calls.some((c) => DAY_FUNCTION.test(c)) && (s.periodDays !== undefined || s.literals.some((l) => l === "360" || l === "365" || l === "366")))) lines.push(`NOTE: ${DAYS_NOTE}`);
       lines.push(QUOTE + " Name the definition only if it is not obvious.");
 
       return {
@@ -173,7 +189,7 @@ export function calculateTool(ledger: Ledger, shape: CalcShape = "steps"): Agent
           engine: ENGINE,
           rounding: ROUNDING,
           inputs: run.inputs.map((i) => ({ name: i.name, literal: i.literal, value: i.value.toString() })),
-          steps: run.steps.map((s) => ({ name: s.name, expr: s.expr, value: s.value.toString(), shown: s.shown, pct: s.pct, calls: s.calls, literals: s.literals })),
+          steps: run.steps.map((s) => ({ name: s.name, expr: s.expr, value: s.value.toString(), shown: s.shown, pct: s.pct, calls: s.calls, literals: s.literals, ...(s.periodDays !== undefined ? { periodDays: s.periodDays } : {}) })),
           warnings,
         },
       };

@@ -6,6 +6,7 @@
 // uncited (it could not be traced: it gets no mark). "Cited" means traceable to a printed number, not correct: the
 // row, the period and the definition are still the reader's to check.
 import { extractNumbers, isNonFigure, normalise, type CalcRec, type Ledger, type NumToken } from "./provenance.ts";
+import { PERIOD_DAYS } from "./calc/evaluate.ts";
 import { FUNCTION_MAP } from "./calc/functions.ts";
 import { namesOf, parse, printNode, substitute, timesHundred, type Node } from "./calc/parse.ts";
 import { buildSources, CLOSING_LINE, DEFAULT_SOURCE_LIMITS, formatEntryLines, looksLikeName, placeKey, placesOf, sourcesForAudit, type FormatOptions, type Located, type SourcesResult } from "./sources.ts";
@@ -14,7 +15,8 @@ import { tokenize } from "./documents/search.ts";
 import { nearestHeader } from "./documents/pages.ts";
 import type { Decision } from "./refs.ts";
 
-export type OperandHow = "page" | "question" | "calc" | "constant";
+/** "param": the days the period covers (period_days), a convention declared on the call: shown as an assumption, never a printed figure. */
+export type OperandHow = "page" | "question" | "calc" | "constant" | "param";
 export interface Operand {
   name: string;
   literal: string;
@@ -161,6 +163,7 @@ export function resolveStep(step: CalcRec, ledger: Ledger, depth = 0, ctx: CiteC
   }
   const inputs = new Map(meta.inputs.map((i) => [i.name, i.literal]));
   const sameCall = ledger.stepsOfCall(meta.call);
+  const callDays = [...sameCall.values()].map((x) => x.meta?.periodDays).find((x) => x !== undefined); // declared once on the call
   const operands: Operand[] = [];
   const keys: string[] = [];
   const seen = new Set<string>();
@@ -173,6 +176,10 @@ export function resolveStep(step: CalcRec, ledger: Ledger, depth = 0, ctx: CiteC
     if (!m) return;
     const t = parse(m.expr);
     for (const n of namesOf(t)) {
+      if (n === PERIOD_DAYS && callDays !== undefined) {
+        if (!operands.some((o) => o.name === n)) operands.push({ name: n, literal: callDays, how: "param" });
+        continue;
+      }
       const lit = inputs.get(n);
       if (lit !== undefined) {
         if (operands.some((o) => o.name === n)) continue;
@@ -198,6 +205,12 @@ export function resolveStep(step: CalcRec, ledger: Ledger, depth = 0, ctx: CiteC
     }
   };
   visitStep(step, 0);
+  // A calculation made only of constants and a declared day count has no printed number behind it: it cites nothing.
+  const printed = (o: Operand): boolean => {
+    const t = singleToken(o.literal);
+    return t !== undefined && ledger.findAll(t).length > 0;
+  };
+  if (!failures.length && !operands.some((o) => o.how === "page" || o.how === "question" || o.how === "calc" || (o.how === "constant" && o.name !== "(in the expression)" && printed(o)))) failures.push("no number in the calculation is printed on a page read, in the question or in an earlier calculation");
   return failures.length ? { ok: false, reason: failures[0] } : { ok: true, operands, keys: [...new Set(keys)] };
 }
 
@@ -215,6 +228,12 @@ function quoteRecs(t: NumToken, ledger: Ledger, ctx: CiteContext): { recs: Locat
   return { recs, keys: [...new Set(recs.map((r) => placeKey(r.where)))] };
 }
 
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** The number is followed by the word day or days ("182.5 days", "182-day", "91 calendar days") in the sentence. */
+function dayWordFollows(t: NumToken, sentence: string | undefined): boolean {
+  return sentence !== undefined && new RegExp(`(?<![\\d.,])${escapeRe(t.raw.trim())}\\s*-?\\s*(?:calendar\\s+|business\\s+)?days?\\b`, "i").test(sentence);
+}
+
 export function citeFigure(t: NumToken, ledger: Ledger, ctx: CiteContext = {}): Cited {
   if (isNonFigure(t) || looksLikeName(t)) return { kind: "exempt" };
   // A figure equal to a calculation's shown value is that calculation, even when the same digits sit on a page row.
@@ -228,6 +247,13 @@ export function citeFigure(t: NumToken, ledger: Ledger, ctx: CiteContext = {}): 
   if (q && "conflict" in q) return { kind: "uncited", reason: "the page prints it in another unit than the scale word written" };
   if (q) return { kind: "quote", recs: q.recs, keys: q.keys };
   if (ledger.findAll(t).some((r) => r.origin === "U")) return { kind: "question" };
+  // The days the period covers, as the answer states them ("182 days", "a 91-day quarter"), are cited to the calculation of this question
+  // that used them (its entry shows them as an assumption). Without the word "day" after the number nothing is cited: "91 stores" is not it.
+  const day = dayWordFollows(t, ctx.sentence) ? ledger.paramStepFor(t) : undefined;
+  if (day) {
+    const r = resolveStep(day, ledger, 0, ctx);
+    if (r.ok) return { kind: "calc", step: day, operands: r.operands, keys: [calcKey(day), ...r.keys] };
+  }
   return { kind: "uncited", reason: "not printed on a page read, not in the question and not from the calculator" };
 }
 
@@ -250,22 +276,28 @@ export interface Formula {
   where: string[];
   /** `sig = definition` of each function the formula calls. */
   definitions: string[];
+  /** What the formula assumes and no page prints: the days the period covers (period_days). */
+  assumed: string[];
 }
 
 export function formulaOf(step: CalcRec, ledger: Ledger): Formula {
   const meta = step.meta;
-  const none: Formula = { text: `${step.shown}`, where: [], definitions: [] };
+  const none: Formula = { text: `${step.shown}`, where: [], definitions: [], assumed: [] };
   if (!meta) return none;
   const inputs = new Map(meta.inputs.map((i) => [i.name, literalText(i.literal)]));
   const sameCall = ledger.stepsOfCall(meta.call);
+  const callDays = [...sameCall.values()].map((x) => x.meta?.periodDays).find((x) => x !== undefined);
+  if (callDays !== undefined) inputs.set(PERIOD_DAYS, callDays); // the formula reads with the number in it (no input can carry that name: it is reserved)
   const treeOf = (s: CalcRec): Node => parse(s.meta!.expr);
   try {
     // Fully inlined: each earlier step replaced by its own expression (parentheses come from the tree).
     const inline = (s: CalcRec, d: number): Node => substitute(treeOf(s), (n) => (inputs.has(n) ? inputs.get(n) : (sameCall.get(n) && sameCall.get(n) !== s && sameCall.get(n)!.meta && d < MAX_DEPTH ? inline(sameCall.get(n)!, d + 1) : undefined)));
     const full = printNode(inline(step, 0));
     const calls = new Set<string>();
+    let usesDays = false;
     const collect = (s: CalcRec, d: number): void => {
       s.meta?.calls.forEach((c) => calls.add(c));
+      if (namesOf(treeOf(s)).includes(PERIOD_DAYS)) usesDays = true;
       for (const n of namesOf(treeOf(s))) {
         const prior = sameCall.get(n);
         if (prior && prior !== s && prior.meta && d < MAX_DEPTH) collect(prior, d + 1);
@@ -273,12 +305,13 @@ export function formulaOf(step: CalcRec, ledger: Ledger): Formula {
     };
     collect(step, 0);
     const definitions = [...calls].map((c) => FUNCTION_MAP.get(c)).filter((f) => f !== undefined).map((f) => `${f.sig} = ${f.definition}`);
-    if (full.length <= FORMULA_CHARS) return { text: `${step.shown} = ${full}`, where: [], definitions };
+    const assumed = usesDays && callDays !== undefined ? [`period_days = ${callDays} (the days the period covers; chosen, not a printed figure)`] : [];
+    if (full.length <= FORMULA_CHARS) return { text: `${step.shown} = ${full}`, where: [], definitions, assumed };
     // Too long: keep the names of earlier steps and say what each is.
     const byInputs = (s: CalcRec): string => printNode(substitute(treeOf(s), (n) => inputs.get(n)));
     const referenced = namesOf(treeOf(step)).map((n) => sameCall.get(n)).filter((s): s is CalcRec => !!s && s !== step && !!s.meta);
     const where = referenced.slice(0, MAX_WHERE).map((s) => `where ${s.name} = ${oneLine(byInputs(s), FORMULA_CHARS)}`);
-    return { text: `${step.shown} = ${oneLine(byInputs(step), FORMULA_CHARS)}`, where, definitions };
+    return { text: `${step.shown} = ${oneLine(byInputs(step), FORMULA_CHARS)}`, where, definitions, assumed };
   } catch {
     return none;
   }
@@ -298,6 +331,7 @@ export function calcEntryLines(e: CalcEntry, ledger: Ledger): string[] {
   const from = e.inputsFrom.length ? `   inputs from ${e.inputsFrom.map((n) => `[${n}]`).join("")}` : "";
   const lines = [`  [${e.ref}]  ${f.text}${from}`];
   for (const w of f.where) lines.push(`    ${w}`);
+  for (const a of f.assumed) lines.push(`    assumed: ${a}`);
   for (const d of f.definitions) lines.push(`    ${oneLine(d, 110)}`);
   return lines;
 }

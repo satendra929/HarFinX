@@ -26,7 +26,15 @@ const needPositive = (x: Num, fn: string, what: string) => {
   if (x.lte(0)) throw new CalcError(`${fn}: ${what} must be greater than zero`);
 };
 const mean2 = (x: Num, y: Num) => x.plus(y).div(2);
-const DAYS = 365; // a full year; stated in every day-count definition
+const DAYS = 365; // a full year; the default of every day-count function
+export const PERIOD_DAYS_MIN = 1;
+export const PERIOD_DAYS_MAX = 371; // a 53-week year
+/** The optional `days` argument of a day-count function (a year unless given). It is a convention, so only its range is checked. */
+const daysOf = (a: Num[], i: number, fn: string): Num => {
+  if (a.length <= i) return new D(DAYS);
+  if (a[i].lt(PERIOD_DAYS_MIN) || a[i].gt(PERIOD_DAYS_MAX)) throw new CalcError(`${fn}: days must be from ${PERIOD_DAYS_MIN} to ${PERIOD_DAYS_MAX} (365 is a full year; ${PERIOD_DAYS_MAX} allows a 53-week year); pass period_days`);
+  return a[i];
+};
 
 export const FUNCTIONS: FnSpec[] = [
   {
@@ -216,52 +224,52 @@ export const FUNCTIONS: FnSpec[] = [
     vectors: [{ args: ["1306", "-207"], expect: "6.30917874396" }, { args: ["400", "120"], expect: "3.33333333333" }, { args: ["-50", "25"], expect: "-2" }],
   },
   {
-    name: "dso_ending", category: "efficiency", sig: "dso_ending(revenue, receivables)", definition: "receivables / revenue * 365, in days; ending receivables and revenue of a full year; revenue must be greater than zero", minArgs: 2, maxArgs: 2,
+    name: "dso_ending", category: "efficiency", sig: "dso_ending(revenue, receivables[, days])", definition: "receivables / revenue * days, in days; days is 365 (a full year) unless given: for a shorter period pass period_days; ending receivables, revenue greater than zero", minArgs: 2, maxArgs: 3,
     run: (a) => {
       needPositive(a[0], "dso_ending", "revenue");
-      return a[1].div(a[0]).times(DAYS);
+      return a[1].div(a[0]).times(daysOf(a, 2, "dso_ending"));
     },
-    vectors: [{ args: ["7300", "1000"], expect: "50" }, { args: ["32136", "4210"], expect: "47.8170898681" }, { args: ["3", "1"], expect: "121.666666667" }],
+    vectors: [{ args: ["3650", "600", "182.5"], expect: "30" }, { args: ["7300", "1000", "90"], expect: "12.3287671233" }, { args: ["7300", "1000"], expect: "50" }, { args: ["32136", "4210"], expect: "47.8170898681" }, { args: ["3", "1"], expect: "121.666666667" }],
   },
   {
-    name: "dso_average", category: "efficiency", sig: "dso_average(revenue, receivables_begin, receivables_end)", definition: "((receivables_begin + receivables_end) / 2) / revenue * 365, in days; revenue of a full year, greater than zero", minArgs: 3, maxArgs: 3,
+    name: "dso_average", category: "efficiency", sig: "dso_average(revenue, receivables_begin, receivables_end[, days])", definition: "((receivables_begin + receivables_end) / 2) / revenue * days, in days; days is 365 (a full year) unless given: for a shorter period pass period_days; revenue greater than zero", minArgs: 3, maxArgs: 4,
     run: (a) => {
       needPositive(a[0], "dso_average", "revenue");
-      return mean2(a[1], a[2]).div(a[0]).times(DAYS);
+      return mean2(a[1], a[2]).div(a[0]).times(daysOf(a, 3, "dso_average"));
     },
-    vectors: [{ args: ["7300", "900", "1100"], expect: "50" }, { args: ["32136", "4000", "4210"], expect: "46.624502116" }, { args: ["7", "1", "2"], expect: "78.2142857143" }],
+    vectors: [{ args: ["3650", "500", "700", "182.5"], expect: "30" }, { args: ["7300", "900", "1100"], expect: "50" }, { args: ["32136", "4000", "4210"], expect: "46.624502116" }, { args: ["7", "1", "2"], expect: "78.2142857143" }],
   },
   {
-    name: "dio_ending", category: "efficiency", sig: "dio_ending(cost_of_sales, inventory)", definition: "inventory / |cost_of_sales| * 365, in days; ending inventory and cost of sales of a full year; cost_of_sales must not be zero", minArgs: 2, maxArgs: 2,
+    name: "dio_ending", category: "efficiency", sig: "dio_ending(cost_of_sales, inventory[, days])", definition: "inventory / |cost_of_sales| * days, in days; days is 365 (a full year) unless given: for a shorter period pass period_days; ending inventory, cost_of_sales not zero", minArgs: 2, maxArgs: 3,
     run: (a) => {
       needNonZero(a[0], "dio_ending", "cost_of_sales");
-      return a[1].div(a[0].abs()).times(DAYS);
+      return a[1].div(a[0].abs()).times(daysOf(a, 2, "dio_ending"));
     },
-    vectors: [{ args: ["3650", "600"], expect: "60" }, { args: ["17136", "4366"], expect: "92.9966153128" }, { args: ["-3650", "600"], expect: "60" }],
+    vectors: [{ args: ["3650", "600", "182.5"], expect: "30" }, { args: ["3650", "600"], expect: "60" }, { args: ["17136", "4366"], expect: "92.9966153128" }, { args: ["-3650", "600"], expect: "60" }],
   },
   {
-    name: "dio_average", category: "efficiency", sig: "dio_average(cost_of_sales, inventory_begin, inventory_end)", definition: "((inventory_begin + inventory_end) / 2) / |cost_of_sales| * 365, in days; cost of sales of a full year, not zero", minArgs: 3, maxArgs: 3,
+    name: "dio_average", category: "efficiency", sig: "dio_average(cost_of_sales, inventory_begin, inventory_end[, days])", definition: "((inventory_begin + inventory_end) / 2) / |cost_of_sales| * days, in days; days is 365 (a full year) unless given: for a shorter period pass period_days; cost_of_sales not zero", minArgs: 3, maxArgs: 4,
     run: (a) => {
       needNonZero(a[0], "dio_average", "cost_of_sales");
-      return mean2(a[1], a[2]).div(a[0].abs()).times(DAYS);
+      return mean2(a[1], a[2]).div(a[0].abs()).times(daysOf(a, 3, "dio_average"));
     },
-    vectors: [{ args: ["3650", "500", "700"], expect: "60" }, { args: ["17136", "4034", "4366"], expect: "89.4607843137" }, { args: ["7", "1", "2"], expect: "78.2142857143" }],
+    vectors: [{ args: ["3650", "500", "700", "182.5"], expect: "30" }, { args: ["3650", "500", "700"], expect: "60" }, { args: ["17136", "4034", "4366"], expect: "89.4607843137" }, { args: ["7", "1", "2"], expect: "78.2142857143" }],
   },
   {
-    name: "dpo_ending", category: "efficiency", sig: "dpo_ending(cost_of_sales, accounts_payable)", definition: "accounts_payable / |cost_of_sales| * 365, in days (on cost of sales, not purchases); cost of sales of a full year, not zero", minArgs: 2, maxArgs: 2,
+    name: "dpo_ending", category: "efficiency", sig: "dpo_ending(cost_of_sales, accounts_payable[, days])", definition: "accounts_payable / |cost_of_sales| * days, in days (on cost of sales, not purchases); days is 365 (a full year) unless given: for a shorter period pass period_days; cost_of_sales not zero", minArgs: 2, maxArgs: 3,
     run: (a) => {
       needNonZero(a[0], "dpo_ending", "cost_of_sales");
-      return a[1].div(a[0].abs()).times(DAYS);
+      return a[1].div(a[0].abs()).times(daysOf(a, 2, "dpo_ending"));
     },
-    vectors: [{ args: ["3650", "450"], expect: "45" }, { args: ["17136", "2266"], expect: "48.2662231559" }, { args: ["-3650", "450"], expect: "45" }],
+    vectors: [{ args: ["3650", "450", "91.25"], expect: "11.25" }, { args: ["3650", "450"], expect: "45" }, { args: ["17136", "2266"], expect: "48.2662231559" }, { args: ["-3650", "450"], expect: "45" }],
   },
   {
-    name: "dpo_average", category: "efficiency", sig: "dpo_average(cost_of_sales, accounts_payable_begin, accounts_payable_end)", definition: "((accounts_payable_begin + accounts_payable_end) / 2) / |cost_of_sales| * 365, in days (on cost of sales, not purchases); cost of sales of a full year, not zero", minArgs: 3, maxArgs: 3,
+    name: "dpo_average", category: "efficiency", sig: "dpo_average(cost_of_sales, accounts_payable_begin, accounts_payable_end[, days])", definition: "((accounts_payable_begin + accounts_payable_end) / 2) / |cost_of_sales| * days, in days (on cost of sales, not purchases); days is 365 (a full year) unless given: for a shorter period pass period_days; cost_of_sales not zero", minArgs: 3, maxArgs: 4,
     run: (a) => {
       needNonZero(a[0], "dpo_average", "cost_of_sales");
-      return mean2(a[1], a[2]).div(a[0].abs()).times(DAYS);
+      return mean2(a[1], a[2]).div(a[0].abs()).times(daysOf(a, 3, "dpo_average"));
     },
-    vectors: [{ args: ["3650", "400", "500"], expect: "45" }, { args: ["17136", "1945", "2266"], expect: "44.8475431839" }, { args: ["7", "1", "2"], expect: "78.2142857143" }],
+    vectors: [{ args: ["3650", "400", "500", "91.25"], expect: "11.25" }, { args: ["3650", "400", "500"], expect: "45" }, { args: ["17136", "1945", "2266"], expect: "44.8475431839" }, { args: ["7", "1", "2"], expect: "78.2142857143" }],
   },
   {
     name: "inventory_turnover_ending", category: "efficiency", sig: "inventory_turnover_ending(cost_of_sales, inventory)", definition: "|cost_of_sales| / inventory, in turns a year (on cost of sales, not revenue); inventory must be greater than zero", minArgs: 2, maxArgs: 2,
@@ -281,7 +289,7 @@ export const FUNCTIONS: FnSpec[] = [
     vectors: [{ args: ["3650", "500", "700"], expect: "6.08333333333" }, { args: ["17136", "4034", "4366"], expect: "4.08" }, { args: ["1", "1", "5"], expect: "0.333333333333" }],
   },
   {
-    name: "cash_conversion_cycle", category: "efficiency", sig: "cash_conversion_cycle(dso, dio, dpo)", definition: "dso + dio - dpo, in days; use the same variant (ending or average) for all three", minArgs: 3, maxArgs: 3,
+    name: "cash_conversion_cycle", category: "efficiency", sig: "cash_conversion_cycle(dso, dio, dpo)", definition: "dso + dio - dpo, in days; use the same variant (ending or average) and the same days for all three", minArgs: 3, maxArgs: 3,
     run: (a) => a[0].plus(a[1]).minus(a[2]),
     vectors: [{ args: ["50", "60", "45"], expect: "65" }, { args: ["30.5", "10.25", "80"], expect: "-39.25" }, { args: ["0.1", "0.2", "0.3"], expect: "0" }],
   },

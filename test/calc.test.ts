@@ -261,3 +261,33 @@ test("finance functions: refuse a zero or negative divisor, accept negative prof
 test("cagr: the definition says what years means", () => {
   assert.match(helpText("cagr"), /years between begin and end \(2019 to 2023 is 4\)/);
 });
+
+// ---- the days the period covers ---------------------------------------------------------------------------------
+
+test("days functions: the optional last argument scales the result; the default is a full year; the range is 1 to 371; the arity is checked", () => {
+  assert.equal(val("dso_ending(3650, 600)"), "60"); // unchanged: 365 days
+  assert.equal(val("dso_ending(3650, 600, 365)"), "60"); // (the six functions' days values are in their own vectors)
+  assert.equal(val("dso_ending(3650, 600, 1)"), "0.164383561644");
+  assert.equal(val("dso_ending(3650, 600, 371)"), "60.9863013699");
+  for (const bad of ["0", "0.99", "371.01", "400", "-30"]) fails(() => val(`dso_ending(3650, 600, ${bad})`), /days must be from 1 to 371/);
+  fails(() => val("dio_average(3650, 500, 700, 800, 5)"), /takes 3 to 4 argument/);
+  fails(() => val("dso_ending(3650)"), /takes 2 to 3 argument/);
+  assert.match(helpText("dso_average"), /dso_average\(revenue, receivables_begin, receivables_end\[, days\]\)/);
+  assert.match(helpText("cash_conversion_cycle"), /the same days for all three/);
+});
+
+test("period_days: a name for the call's day count; only a step that names it records it; the reserved name; the range", () => {
+  const run = (steps: { name: string; expr: string }[], periodDays?: string) => runProgram({ ar: "600", s: "3650" }, steps, periodDays === undefined ? {} : { periodDays });
+  const a = run([{ name: "x", expr: "ar / s * period_days" }, { name: "y", expr: "ar / s" }, { name: "z", expr: "x * 2" }], "182.5");
+  assert.equal(a.steps[0].periodDays, "182.5");
+  assert.equal(a.steps[1].periodDays, undefined);
+  assert.equal(a.steps[2].periodDays, undefined); // z uses x, not the name: the citation walks to x
+  assert.equal(sig12(a.steps[0].value), "30");
+  assert.deepEqual(a.steps[0].literals, []);
+  assert.equal(run([{ name: "x", expr: "dso_ending(s, ar, period_days)" }], "90").steps[0].periodDays, "90");
+  assert.equal(run([{ name: "x", expr: "dso_ending(s, ar, 182.5)" }], "90").steps[0].literals[0], "182.5"); // a literal in the slot is an ordinary literal, traced like any other
+  for (const bad of ["0", "372", "-1", "abc", "Infinity", ""]) fails(() => run([{ name: "x", expr: "ar" }], bad), /period_days must be/);
+  fails(() => runProgram({ period_days: "5" }, [{ name: "x", expr: "period_days" }]), /reserved/);
+  fails(() => runProgram({ a: "5" }, [{ name: "period_days", expr: "a" }]), /reserved/);
+  fails(() => run([{ name: "x", expr: "ar * period_days" }]), /period_days is not set/);
+});

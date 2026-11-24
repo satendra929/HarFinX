@@ -61,6 +61,8 @@ export function tokenize(text: string): string[] {
 
 const HEADING_LINES = 3;
 const HEADING_WEIGHT = 1.0;
+/** Extra weight (in units of the query words' total idf) when a heading line is exactly the query: the page names itself. */
+const TITLE_WEIGHT = 1.0;
 
 /** The first few lines that look like headings: have letters, are short, and are not navigation. */
 export function headingLines(text: string, max = HEADING_LINES): string[] {
@@ -88,8 +90,12 @@ export function buildIndex(pageTexts: string[]): PageIndex {
     for (const t of tokens) tf.set(t, (tf.get(t) ?? 0) + 1);
     const pairs = new Set<string>();
     for (let i = 1; i < tokens.length; i++) pairs.add(tokens[i - 1] + " " + tokens[i]);
-    const heading = new Set(tokenize(headingLines(text).join(" ")));
-    return { text, length: tokens.length, tf, pairs, heading };
+    const headings = headingLines(text);
+    const heading = new Set(tokenize(headings.join(" ")));
+    // Each heading line as its words in order. A line that begins with a lowercase letter is the tail of a sentence cut
+    // at a page break, not a title, so it is left out here (it still counts for `heading` as before).
+    const titles = new Set(headings.filter((h) => !/^[a-z]/.test(h)).map((h) => tokenize(h).join(" ")).filter(Boolean));
+    return { text, length: tokens.length, tf, pairs, heading, titles };
   });
   const n = docs.length;
   const avgLength = n ? docs.reduce((a, d) => a + d.length, 0) / n || 1 : 1;
@@ -117,6 +123,8 @@ export function buildIndex(pageTexts: string[]): PageIndex {
         // A statement names itself once, in its heading; prose pages repeat the same words. Heading words count extra.
         for (const t of terms) if (d.heading.has(t)) score += HEADING_WEIGHT * idf(t);
         for (const p of qPairs) if (d.pairs.has(p)) score += 0.5 * (idf(p.split(" ")[0]) + idf(p.split(" ")[1])) / 2; // words side by side
+        // A heading line that is exactly the query ("Consolidated Balance Sheets"): the page is that statement, not a page that mentions it.
+        if (qTokens.length >= 2 && d.titles.has(qTokens.join(" "))) for (const t of terms) score += TITLE_WEIGHT * idf(t);
         hits.push({ page: i + 1, score, title: pageTitle(d.text), snippet: bestLine(d.text, terms) });
       });
       return hits.sort((a, b) => b.score - a.score || a.page - b.page).slice(0, Math.max(0, k));

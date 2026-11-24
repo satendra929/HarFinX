@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Ledger, checkText, extractNumbers, normalise, unverified } from "../src/provenance.ts";
+import { Ledger, checkText, classify, extractNumbers, normalise, unverified } from "../src/provenance.ts";
 
 const nums = (s: string) => extractNumbers(normalise(s));
 const canon = (s: string) => nums(s).map((t) => t.canon);
@@ -164,4 +164,13 @@ test("addCalc keeps how a calculation was written; stepsOfCall finds the steps o
   assert.equal(checkText("It was 6 and 9.5.", l).filter((c) => c.cls === "C").length, 2); // classify is unchanged by the meta
   l.reset();
   assert.equal(l.calcRecs.length, 0);
+});
+
+test("classify: the days the period covers are not known to the audit classification: they stay unverified there (the gate, src/cite.ts, is the authority)", () => {
+  const l = new Ledger();
+  l.addUser("Days sales outstanding?");
+  l.addCalc("dso", "18.9477982009", "18.9", false, { call: 1, expr: "a / b * period_days", inputs: [{ name: "a", literal: "21,837" }, { name: "b", literal: "210,328" }], literals: [], calls: [], periodDays: "182.5" });
+  const cls = (s: string) => classify(extractNumbers(normalise(s))[0], l).cls;
+  assert.equal(cls("182.5"), "X"); // fail closed: classify cannot see the sentence, so it does not take the day count as a calculation's number
+  for (const s of ["182.5%", "$182.5", "182.5 million", "182.50", "183"]) assert.equal(cls(s), "X", s);
 });

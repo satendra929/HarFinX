@@ -254,6 +254,8 @@ export interface CalcMeta {
   literals: string[];
   /** Function names the expression calls. */
   calls: string[];
+  /** The days the period covers (the period_days argument of the call), when the expression names it. A convention of the caller, not a printed figure. */
+  periodDays?: string;
 }
 
 export interface CalcRec {
@@ -262,6 +264,8 @@ export interface CalcRec {
   shown: string;
   pct: boolean;
   meta?: CalcMeta;
+  /** Which question of the chat it was made in (1 for the first). */
+  q?: number;
 }
 
 export class Ledger {
@@ -297,7 +301,23 @@ export class Ledger {
   }
   /** A calculate step result: `full` is the unrounded value, `shown` what the tool told the model to quote. */
   addCalc(name: string, full: string, shown: string, pct: boolean, meta?: CalcMeta): void {
-    this.calcs.push({ name, full: new D(full), shown, pct, ...(meta ? { meta } : {}) });
+    this.calcs.push({ name, full: new D(full), shown, pct, q: this.q, ...(meta ? { meta } : {}) });
+  }
+  /**
+   * The last calculation of the question being answered whose day count (period_days) is this figure: a bare, positive number
+   * (no percent sign, currency sign, scale word, minus sign or bracket) that claims no more decimals than the day count has
+   * ("182.50" is not "182.5"; "183" is not 182.5). A day count of an earlier question of the chat is not looked at.
+   */
+  paramStepFor(t: NumToken): CalcRec | undefined {
+    if (t.percent || t.money || t.scale || /^[-\u2013\u2212(]/.test(t.raw.trim())) return undefined;
+    for (let i = this.calcs.length - 1; i >= 0; i--) {
+      if (this.calcs[i].q !== this.q) continue;
+      const pd = this.calcs[i].meta?.periodDays;
+      if (pd === undefined) continue;
+      const p = extractNumbers(normalise(pd))[0];
+      if (p && p.canon === t.canon && t.decimals <= p.decimals) return this.calcs[i];
+    }
+    return undefined;
   }
   /** Every calculation step recorded in this chat, in order. */
   get calcRecs(): readonly CalcRec[] {

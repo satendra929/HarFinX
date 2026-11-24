@@ -955,3 +955,150 @@ test("read check: it asks for no more pages than the call limit leaves", async (
   const nudge = find(r, "read_nudge");
   if (nudge.length) assert.ok(nudge[0].data.pages.length <= 1, "at most the one call that was left"); // 7 of 8 calls were used
 });
+
+// ---- the choice between the first draft and the repaired draft (src/gate.ts firstDraftWins) -------------------------
+
+test("the gate: when the repair is worse, the first draft is shown without its uncited sentence; the repair leaves the conversation", async () => {
+  const r = rig({ chat: true });
+  r.faux.setResponses([
+    fauxAssistantMessage([read], { stopReason: "toolUse" }),
+    fauxAssistantMessage("32,765\n\nThis is based on a total of 99,999 in 2022."), // the answer line is printed on the page; the explanation holds an untraced figure
+    fauxAssistantMessage("99,998\n\nBased on 99,997 in 2022."), // the repair retypes numbers: nothing of it can be shown
+  ]);
+  assert.equal(await r.engine.ask("What were net sales in 2022?"), true);
+  assert.match(r.text(), /32,765/);
+  assert.doesNotMatch(r.text(), /99,99\d/);
+  assert.match(r.text(), /Left out: a sentence with a figure that could not be traced/);
+  assert.deepEqual(find(r, "gate_decision").map((d) => [d.data.stage, d.data.figures]), [["first", 1], ["repaired", 2], ["first_rechecked", 1]]);
+  assert.equal(find(r, "gate_repair_discarded").length, 1);
+  assert.deepEqual(find(r, "gate_repair_discarded")[0].data.first, { figures: 1, withheld: false, answerKept: true, clean: false });
+  const shown = find(r, "answer_shown")[0].data;
+  assert.deepEqual([shown.repaired, shown.draft, shown.redacted, shown.withheld], [false, "first", 1, false]);
+  assert.doesNotMatch(shown.text, /99,99\d/);
+  assert.ok(!(r.engine.agent.state.messages as any[]).some((m) => m.harness === "repair")); // the repair and its replies are gone
+  // the next question of the chat is unaffected
+  r.faux.setResponses([fauxAssistantMessage("Net income was 5,921 in 2022.")]);
+  assert.equal(await r.engine.ask("And net income?"), true);
+  assert.match(r.text(), /Net income was 5,921.*in 2022\./); // (a mark follows the cited figure)
+});
+
+test("the gate: a first draft that the repair's calculation made citable is shown whole, the second draft with its extra figure is not", async () => {
+  const r = rig();
+  r.faux.setResponses([
+    fauxAssistantMessage([read], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Net sales rose 5.7% in 2022."), // no calculation yet: untraced
+    calcCall({ a: "32,765", b: "31,009" }, "(a - b) / b", { dp: 1, pct: true }, "t3"), // the repair does the work
+    fauxAssistantMessage("Net sales rose 5.7% in 2022 and 6.1% in 2021."), // but adds a figure nobody printed
+  ]);
+  assert.equal(await r.engine.ask("What was the change in net sales in 2022?"), true);
+  assert.match(r.text(), /Net sales rose 5\.7%.*\[1\].* in 2022\./);
+  assert.doesNotMatch(r.text(), /6\.1%/);
+  assert.doesNotMatch(r.text(), /Left out/); // nothing was left out of the draft that is shown
+  assert.deepEqual(find(r, "gate_decision").map((d) => [d.data.stage, d.data.figures]), [["first", 1], ["repaired", 1], ["first_rechecked", 0]]);
+  assert.deepEqual(find(r, "gate_repair_discarded")[0].data.first, { figures: 0, withheld: false, answerKept: true, clean: true });
+  assert.equal(find(r, "answer_shown")[0].data.draft, "first");
+  assert.ok(!(r.engine.agent.state.messages as any[]).some((m) => m.harness === "repair"));
+});
+
+test("the gate: a tie keeps the repaired draft (withheld as before); a draft that kept its answer beats a first draft that lost it", async () => {
+  const a = rig();
+  a.faux.setResponses([fauxAssistantMessage([read], { stopReason: "toolUse" }), fauxAssistantMessage("Net sales were 99,999."), fauxAssistantMessage("Net sales were 99,998.")]);
+  await a.engine.ask("What were net sales in 2022?");
+  assert.match(a.text(), /The answer was withheld/);
+  assert.equal(find(a, "gate_repair_discarded").length, 0);
+  assert.equal(find(a, "answer_shown")[0].data.draft, "repaired");
+
+  const b = rig();
+  b.faux.setResponses([
+    fauxAssistantMessage([read], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Net sales were 99,999 in 2022. Net income was 5,921."), // the first figure fails: the direct answer is gone
+    fauxAssistantMessage("Net sales were 32,765 in 2022. Net income was 99,998."), // the repair kept the answer and lost a side figure
+  ]);
+  await b.engine.ask("What were net sales in 2022?");
+  assert.match(b.text(), /Net sales were 32,765.*in 2022\./);
+  assert.doesNotMatch(b.text(), /99,99\d/);
+  assert.equal(find(b, "gate_repair_discarded").length, 0);
+  assert.deepEqual([find(b, "answer_shown")[0].data.repaired, find(b, "answer_shown")[0].data.draft], [true, "repaired"]);
+});
+
+test("the gate: a stub without its answer is not chosen over a withheld repair (the first draft lost its direct answer)", async () => {
+  const r = rig();
+  r.faux.setResponses([
+    fauxAssistantMessage([read], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Net sales were 99,999 in 2022. The statement is in millions of 32,765 dollars."), // the answer figure is untraced, the second sentence is cited
+    fauxAssistantMessage("Net sales were 99,998."),
+  ]);
+  await r.engine.ask("What were net sales in 2022?");
+  assert.equal(find(r, "gate_repair_discarded").length, 0);
+  assert.match(r.text(), /The answer was withheld/);
+});
+
+test("the gate: FIGURE_FALLBACK=warn never discards the repaired draft", async () => {
+  const r = rig({ figureFallback: "warn" });
+  r.faux.setResponses([fauxAssistantMessage([read], { stopReason: "toolUse" }), fauxAssistantMessage("32,765\n\nBased on 99,999."), fauxAssistantMessage("99,998\n\nBased on 99,997.")]);
+  await r.engine.ask("What were net sales in 2022?");
+  assert.deepEqual(find(r, "gate_decision").map((d) => d.data.stage), ["first", "repaired"]); // no recheck in warn mode
+  assert.equal(find(r, "gate_repair_discarded").length, 0);
+  assert.equal(find(r, "answer_shown")[0].data.draft, "repaired");
+});
+
+// ---- the days the period covers, in a whole question ----------------------------------------------------------------
+
+test("a days ratio with the days declared on the call: no repair; the figure and the day count carry marks; the entry shows the assumption", async () => {
+  const r = rig();
+  r.faux.setResponses([
+    fauxAssistantMessage([read], { stopReason: "toolUse" }),
+    calcCall({ a: "5,921", b: "32,765" }, "(a / b) * period_days", { dp: 1, period_days: 182.5 }, "t3"),
+    fauxAssistantMessage("The ratio was 33.0 days over a period of 182.5 days."),
+  ]);
+  assert.equal(await r.engine.ask("What is the ratio of net income to net sales in days for the six months?"), true);
+  assert.equal(find(r, "gate_repair").length, 0);
+  assert.deepEqual(find(r, "gate_decision").map((d) => [d.data.stage, d.data.figures]), [["first", 0]]);
+  assert.match(r.text(), /33\.0.*\[1\].* days over a period of 182\.5.*\[1\].* days\./); // both figures lead to the one calculation
+  assert.match(r.text(), /\[1\]  33\.0 = 5,921 \/ 32,765 \* 182\.5/);
+  assert.match(r.text(), /assumed: period_days = 182\.5 \(the days the period covers; chosen, not a printed figure\)/);
+  assert.equal(find(r, "answer_shown")[0].data.withheld, false);
+});
+
+test("the same calculation with the day count as an input is not cited: the model is told where to give it, and the answer is withheld as before", async () => {
+  const r = rig();
+  r.faux.setResponses([
+    fauxAssistantMessage([read], { stopReason: "toolUse" }),
+    calcCall({ a: "5,921", b: "32,765", days_in_period: "182.5" }, "(a / b) * days_in_period", { dp: 1 }, "t3"),
+    fauxAssistantMessage("The ratio was 33.0 days."),
+    fauxAssistantMessage("The ratio was 33.0 days."),
+  ]);
+  await r.engine.ask("What is the ratio of net income to net sales in days for the six months?");
+  const result = find(r, "message").map((m) => m.data.message).find((m) => m.role === "toolResult" && m.toolName === "calculate");
+  assert.match(JSON.stringify(result.content), /give it as period_days/);
+  assert.match(r.text(), /The answer was withheld/);
+});
+
+test("the gate: the first draft chosen after a repair keeps the entry of ITS calculation, though the repair made another step with the same name", async () => {
+  const r = rig();
+  r.faux.setResponses([
+    fauxAssistantMessage([read], { stopReason: "toolUse" }),
+    calcCall({ a: "32,765", b: "31,009" }, "(a - b) / b", { dp: 1, pct: true }, "t2"), // step "result" of call 1: 5.7%
+    fauxAssistantMessage("5.7%\n\nBased on a base of 99,999."), // the answer line is the calculation, the explanation is untraced
+    calcCall({ a: "5,921", b: "5,100" }, "(a - b) / b", { dp: 1, pct: true }, "t4"), // the repair makes another step "result": 16.1%
+    fauxAssistantMessage("99,998 and 99,997."), // and then answers with nothing traceable
+  ]);
+  assert.equal(await r.engine.ask("What was the change in net sales in 2022?"), true);
+  assert.match(r.text(), /5\.7%.*\[1\]/);
+  assert.match(r.text(), /\[1\]  5\.7% = \(32,765 - 31,009\) \/ 31,009/);
+  assert.doesNotMatch(r.text(), /16\.1%/);
+  assert.equal(find(r, "answer_shown")[0].data.draft, "first");
+});
+
+test("the gate: a longer repaired draft that keeps its answer is not replaced by a shorter first draft that also keeps its own (length and counts never decide)", async () => {
+  const r = rig();
+  r.faux.setResponses([
+    fauxAssistantMessage([read], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Net sales were 32,765 in 2022. Other 99,999."),
+    fauxAssistantMessage("Net sales were 32,765 in 2022. Net income was 5,921. Other 99,998. More 99,997. Even more 99,996."),
+  ]);
+  await r.engine.ask("What were net sales in 2022?");
+  assert.equal(find(r, "gate_repair_discarded").length, 0);
+  assert.match(r.text(), /Net income was 5,921/); // the repaired draft's content is what the user gets
+  assert.equal(find(r, "answer_shown")[0].data.draft, "repaired");
+});

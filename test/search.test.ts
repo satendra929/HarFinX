@@ -116,3 +116,37 @@ test("search finds a page by a related word form", () => {
   assert.equal(idx.search("is the business cyclical")[0].page, 1);
   assert.equal(buildIndex(["Selling, general and administrative expenses (SG&A) rose", "Other"]).search("SG&A")[0].page, 1);
 });
+
+// A statement page and pages that only mention the statement. Short orphan pages (the tail of a sentence cut at a page
+// break) score high on length alone and repeat the statement name in their first line.
+const statementDoc = (): string[] => {
+  const mention = (n: number) => `reported in the consolidated balance sheets and discussed in note ${n}.`;
+  const table = ["THE COMPANY AND SUBSIDIARIES", "Consolidated Balance Sheets", "(Unaudited)", "June  |  December", ...Array.from({ length: 12 }, (_, i) => `Line item ${i}  |  ${100 + i}  |  ${200 + i}`)].join("\n");
+  const pages = Array.from({ length: 30 }, (_, i) => `Discussion of results and risks, paragraph ${i}. ` + "The company sells products and services. ".repeat(20));
+  pages[7] = table; // page 8
+  pages[3] = "consolidated balance sheets."; // an orphan fragment equal to the query, page 4
+  pages[10] = "Not offset in the consolidated balance sheets\nCash collateral\nSecurities collateral"; // a heading that contains the words, page 11
+  for (const [i, n] of [[14, 3], [18, 5], [22, 7], [26, 9]] as const) pages[i] = mention(n); // short pages that mention it
+  return pages;
+};
+
+test("a page whose heading line is exactly the query ranks first, ahead of fragments and pages that merely mention it", () => {
+  const hits = buildIndex(statementDoc()).search("Consolidated Balance Sheets", 5);
+  assert.equal(hits[0].page, 8);
+});
+
+test("a sentence tail that begins in lowercase is not a title: the same words capitalised earn the title weight, in lowercase they do not", () => {
+  const withFirstLine = (line: string) => {
+    const pages = statementDoc();
+    pages[3] = line;
+    return buildIndex(pages).search("Consolidated Balance Sheets", 30).find((h) => h.page === 4)!.score;
+  };
+  const asTitle = withFirstLine("Consolidated balance sheets");
+  const asFragment = withFirstLine("consolidated balance sheets");
+  assert.ok(asTitle - asFragment > 3, `title weight missing: ${asTitle} vs ${asFragment}`);
+});
+
+test("a one-word query gets no title weight: the same heading in either case scores the same", () => {
+  const score = (heading: string) => buildIndex([`${heading}\n` + "text about results. ".repeat(10), "Other page about something else entirely."]).search("overview", 2).find((h) => h.page === 1)!.score;
+  assert.equal(score("Overview"), score("overview"));
+});

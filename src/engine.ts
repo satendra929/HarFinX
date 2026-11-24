@@ -27,7 +27,7 @@ import { REPLY_CHARS_PER_CAP_TOKEN, guardRunaway } from "./runaway.ts";
 import { friendlyError } from "./errors.ts";
 import { createPrinter } from "./printer.ts";
 import { answerTextSince, summarizeCheck } from "./check.ts";
-import { gateText, LEFT_OUT_LINE, redactUncited, repairMessage, untracedWarning, WITHHELD_LINE } from "./gate.ts";
+import { firstDraftWins, gateText, LEFT_OUT_LINE, redactUncited, repairMessage, untracedWarning, WITHHELD_LINE, type DraftOutcome } from "./gate.ts";
 import { answerShape } from "./shape.ts";
 import { isShortAnswer, readMessage, searchMessage } from "./readcheck.ts";
 import { classifyReply, finalAnswerText, ReplyHold } from "./hold.ts";
@@ -420,7 +420,7 @@ export function createEngine(opts: EngineOptions): Engine {
         const call = ++calcCalls;
         for (const s of calc.steps) {
           try {
-            ledger.addCalc(s.name, s.value, s.shown, s.pct, { call, expr: s.expr, inputs: calc.named, literals: s.literals, calls: s.calls });
+            ledger.addCalc(s.name, s.value, s.shown, s.pct, { call, expr: s.expr, inputs: calc.named, literals: s.literals, calls: s.calls, ...(s.periodDays !== undefined ? { periodDays: s.periodDays } : {}) });
           } catch (err) {
             record("ledger_feed_error", { label: `calculate ${s.name}`, error: err instanceof Error ? err.message : String(err) });
           }
@@ -483,9 +483,11 @@ export function createEngine(opts: EngineOptions): Engine {
   // The figure gate (src/gate.ts). The held answer is looked at before anything is printed: when a figure cannot be cited the
   // model gets one fixed message (inside the same question) and answers again; whatever still cannot be cited is left out of
   // what is shown (or, with FIGURE_FALLBACK=warn, reported in a warning line). A second try that gives nothing usable is
-  // dropped from the conversation and the first answer stands.
+  // dropped from the conversation and the first answer stands; so does a first answer that the second try made worse
+  // (redact mode: see firstDraftWins in gate.ts).
   async function settleAnswer(first: string, halted: boolean): Promise<void> {
     let answer = first;
+    let draftShown: "first" | "repaired" = "first"; // which draft of the figure repair the user is shown (the read nudge is a separate step: readNudged)
     let failing: ReturnType<typeof gateText> = [];
     const look = (stage: string, text: string): ReturnType<typeof gateText> => {
       let f: ReturnType<typeof gateText> = [];
@@ -574,9 +576,41 @@ export function createEngine(opts: EngineOptions): Engine {
         agent.state.messages = snapshot; // the repair and its replies leave the conversation: the question keeps its first answer
         pendingAnswer = "";
       } else {
-        answer = pendingAnswer;
+        const firstDraft = answer;
+        const second = pendingAnswer;
         pendingAnswer = "";
-        failing = look("repaired", answer);
+        answer = second;
+        draftShown = "repaired";
+        failing = look("repaired", second);
+        // A repair must never leave the user with less than the first draft showed. Only when the second draft still fails (and figures
+        // are left out, not just warned about): look at the first draft again with what the repair read or calculated, and show it
+        // instead when it is clean now, or still shows its direct answer while the second draft shows nothing or has lost its own.
+        // Anything unexpected keeps the second draft, as before.
+        if (failing.length && fallbackMode === "redact") {
+          try {
+            const failingFirst = look("first_rechecked", firstDraft);
+            if (!failingFirst.some((f) => f.raw === "?")) {
+              const clean = failingFirst.length === 0;
+              let o1: DraftOutcome = { withheld: false, answerKept: true, clean };
+              let o2 = { withheld: false, answerKept: true }; // not looked at when the first draft is clean: it wins whatever the second shows
+              if (!clean) {
+                const r1 = redactUncited(firstDraft, ledger, currentQuestion);
+                const r2 = redactUncited(second, ledger, currentQuestion); // throws on a draft the gate cannot look at: then the second draft stays
+                o1 = { withheld: r1.withheld, answerKept: r1.answerKept, clean };
+                o2 = { withheld: r2.withheld, answerKept: r2.answerKept };
+              }
+              if (firstDraftWins(o1, o2)) {
+                record("gate_repair_discarded", { first: { figures: failingFirst.length, ...o1 }, repaired: { figures: failing.length, ...(clean ? {} : o2) } });
+                agent.state.messages = snapshot; // the repair and its replies leave the conversation: the question keeps the draft the user is shown
+                answer = firstDraft;
+                failing = failingFirst;
+                draftShown = "first";
+              }
+            }
+          } catch (err) {
+            record("gate_error", { stage: "chooser", error: err instanceof Error ? err.message : String(err) });
+          }
+        }
       }
     }
     settled = true;
@@ -585,13 +619,18 @@ export function createEngine(opts: EngineOptions): Engine {
     let firstRemoved = false;
     let withheld = false;
     if (failing.length && fallbackMode === "redact") {
-      const r = redactUncited(answer, ledger, currentQuestion);
-      text = r.text;
-      removed = r.removed;
-      firstRemoved = r.firstRemoved;
-      withheld = r.withheld || (r.removed === 0 && failing.some((f) => f.raw === "?")); // an answer the gate could not look at is not shown
+      try {
+        const r = redactUncited(answer, ledger, currentQuestion);
+        text = r.text;
+        removed = r.removed;
+        firstRemoved = r.firstRemoved;
+        withheld = r.withheld || (r.removed === 0 && failing.some((f) => f.raw === "?")); // an answer the gate could not look at is not shown
+      } catch (err) {
+        record("gate_error", { stage: "redact", error: err instanceof Error ? err.message : String(err) });
+        withheld = true; // text that could not be looked at is never shown
+      }
       if (withheld) text = "";
-      record("gate_redacted", { kind: "answer", removed, withheld, figures: failing.length });
+      record("gate_redacted", { kind: "answer", removed, withheld, figures: failing.length, draft: draftShown });
     } else if (failing.length) warnFailing = failing;
     if (withheld) {
       out.note(dim(WITHHELD_LINE));
@@ -601,7 +640,7 @@ export function createEngine(opts: EngineOptions): Engine {
       emitModelText(text, "answer");
       if (removed && !firstRemoved) out.note(dim(LEFT_OUT_LINE));
     }
-    record("answer_shown", { text, repaired: answer !== first, readNudged, redacted: removed, withheld });
+    record("answer_shown", { text, repaired: draftShown === "repaired", draft: draftShown, readNudged, redacted: removed, withheld });
   }
 
   // Sends one prompt, streams the reply, reports errors (prompt() does not throw on model errors).

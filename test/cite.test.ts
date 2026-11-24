@@ -11,9 +11,9 @@ const tok = (s: string): NumToken => extractNumbers(normalise(s))[0];
 function page(l: Ledger, file: string, n: number, lines: string[]): void {
   l.addSource(`${file} p.${n}`, lines.join("\n"), { file, page: n, pageLines: lines, lineOffset: 0 });
 }
-function calc(l: Ledger, call: number, inputs: Record<string, string>, steps: { name: string; expr: string; value: string; shown: string; pct?: boolean; literals?: string[]; calls?: string[] }[]): void {
+function calc(l: Ledger, call: number, inputs: Record<string, string>, steps: { name: string; expr: string; value: string; shown: string; pct?: boolean; literals?: string[]; calls?: string[]; periodDays?: string }[]): void {
   const named = Object.entries(inputs).map(([name, literal]) => ({ name, literal }));
-  for (const s of steps) l.addCalc(s.name, s.value, s.shown, s.pct ?? false, { call, expr: s.expr, inputs: named, literals: s.literals ?? [], calls: s.calls ?? [] });
+  for (const s of steps) l.addCalc(s.name, s.value, s.shown, s.pct ?? false, { call, expr: s.expr, inputs: named, literals: s.literals ?? [], calls: s.calls ?? [], ...(s.periodDays ? { periodDays: s.periodDays } : {}) });
 }
 const BS = ["Consolidated Balance Sheets", "(in millions)", "As of December 31  |  2022  |  2021", "Total current assets  |  57,517  |  52,574", "Total current liabilities  |  45,101  |  43,029"];
 
@@ -228,4 +228,117 @@ test("a figure found on more than one page is shown with its row choice stored i
   const d = refs.decisions[0];
   assert.equal(d.cited.kind, "quote");
   if (d.cited.kind === "quote") assert.deepEqual(d.cited.keys, ["f.pdf#2"]);
+});
+
+// ---- the days the period covers (period_days) ---------------------------------------------------------------------
+
+const INC = ["Consolidated Statements of Income", "(in millions)", "Six months ended  |  2024  |  2023", "Net sales  |  210,328  |  199,000", "Accounts receivable, net  |  21,837  |  20,100"];
+function daysLedger(opts: { page?: boolean; days?: string; calls?: number } = {}): Ledger {
+  const l = new Ledger();
+  l.addUser("What is the days sales outstanding?");
+  if (opts.page !== false) page(l, "filings/q.pdf", 3, INC);
+  for (let call = 1; call <= (opts.calls ?? 1); call++) calc(l, call, { ar: "21,837", sales: "210,328" }, [{ name: "dso", expr: "ar / sales * period_days", value: "18.9477982009", shown: "18.9", periodDays: opts.days ?? "182.5" }]);
+  return l;
+}
+
+test("period_days: the figure is cited to its calculation; the day count is an operand of kind param; the day count in the answer is cited to the same calculation", () => {
+  const l = daysLedger();
+  const c = citeFigure(tok("18.9"), l);
+  assert.equal(c.kind, "calc");
+  if (c.kind === "calc") {
+    assert.deepEqual(new Set(c.operands.map((o) => `${o.name}:${o.how}`)), new Set(["ar:page", "sales:page", "period_days:param"]));
+    assert.equal(c.operands.find((o) => o.how === "param")!.literal, "182.5");
+  }
+  const said = { sentence: "The ratio covers a period of 182.5 days." };
+  const d = citeFigure(tok("182.5"), l, said);
+  assert.equal(d.kind, "calc");
+  if (d.kind === "calc") assert.equal(d.step.name, "dso");
+  assert.equal(citeFigure(tok("182.5"), daysLedger({ calls: 2 }), said).kind, "calc"); // the last calculation that used it
+  for (const s of ["a 182.5-day period", "182.5 calendar days", "182.5 business days", "(182.5 days)", "182.5 day count"]) assert.equal(citeFigure(tok("182.5"), l, { sentence: s }).kind, "calc", s);
+});
+
+test("period_days: a figure that only looks like the day count is not cited: no day word after it, a percent, a currency sign, a scale word, a minus sign, a bracket, more decimals, another value, no calculation, a failing calculation, an earlier question", () => {
+  const l = daysLedger();
+  const cited = (figure: string, sentence: string, ledger: Ledger = l) => citeFigure(tok(figure), ledger, { sentence }).kind;
+  assert.equal(cited("182.5", "The company operates 182.5 stores."), "uncited"); // the word day does not follow it
+  assert.equal(cited("182.5", ""), "uncited");
+  assert.equal(citeFigure(tok("182.5"), l).kind, "uncited"); // no sentence at all: nothing is assumed
+  for (const s of ["182.5%", "$182.5", "182.5 million", "-182.5", "(182.5)", "182.50", "183", "182", "1,825"]) assert.equal(cited(s, `${s} days`), "uncited", s);
+  assert.equal(cited("182.5", "over 182.5 days", new Ledger()), "uncited"); // nothing was calculated
+  const noPage = daysLedger({ page: false }); // the calculation's inputs were never printed on a page read
+  assert.equal(cited("182.5", "over 182.5 days", noPage), "uncited");
+  assert.equal(citeFigure(tok("18.9"), noPage).kind, "uncited");
+  const whole = daysLedger({ days: "183" });
+  assert.equal(cited("183", "over 183 days", whole), "calc");
+  assert.equal(cited("182.5", "over 182.5 days", whole), "uncited");
+  // a day count declared for an earlier question of the chat is not this question's
+  const two = daysLedger({ days: "90" });
+  assert.equal(cited("90", "a 90 day quarter", two), "calc");
+  two.addUser("And the next question?");
+  assert.equal(cited("90", "There are 90 days in it.", two), "uncited");
+});
+
+test("a calculation built from printed numbers whose values are constants (stores 100 and 12) still counts: the named inputs ground it, a literal does not", () => {
+  const l = new Ledger();
+  l.addUser("How many stores per region?");
+  page(l, "filings/s.pdf", 2, ["Properties", "Stores  |  100  |  12"]);
+  calc(l, 1, { stores: "100", regions: "12" }, [{ name: "per", expr: "stores / regions", value: "8.33333333333", shown: "8.3" }]);
+  assert.equal(citeFigure(tok("8.3"), l, { sentence: "There are 8.3 stores per region." }).kind, "calc");
+  const m = new Ledger();
+  m.addUser("x");
+  calc(m, 1, {}, [{ name: "per", expr: "100 / 12", value: "8.33333333333", shown: "8.3", literals: ["100", "12"] }]);
+  assert.equal(citeFigure(tok("8.3"), m).kind, "uncited"); // literals only: nothing printed behind it
+});
+
+test("period_days: a page that prints the same number wins as a quote", () => {
+  const l = daysLedger();
+  page(l, "filings/q.pdf", 4, ["Notes", "Days in the period  |  182.5  |  182.5"]);
+  assert.equal(citeFigure(tok("182.5"), l).kind, "quote");
+});
+
+test("a calculation made only of constants and a day count has no printed number behind it: nothing is cited to it", () => {
+  const l = new Ledger();
+  l.addUser("How many days?");
+  calc(l, 1, {}, [{ name: "half", expr: "365 / 2", value: "182.5", shown: "182.5", literals: ["365", "2"] }]);
+  assert.equal(citeFigure(tok("182.5"), l).kind, "uncited");
+  const m = new Ledger();
+  m.addUser("x");
+  calc(m, 1, {}, [{ name: "n", expr: "7 * 100 + 5 * 10 + 3", value: "753", shown: "753", literals: ["7", "100", "5", "10", "3"] }]);
+  assert.equal(citeFigure(tok("753"), m).kind, "uncited");
+  const p = new Ledger();
+  p.addUser("x");
+  calc(p, 1, {}, [{ name: "d", expr: "period_days / 2", value: "91.25", shown: "91.25", literals: ["2"], periodDays: "182.5" }]);
+  assert.equal(citeFigure(tok("91.25"), p).kind, "uncited");
+  assert.equal(citeFigure(tok("182.5"), p).kind, "uncited"); // the day count of an ungrounded calculation is not cited either
+  const k = new Ledger();
+  k.addUser("x");
+  calc(k, 1, { h: "100" }, [{ name: "d", expr: "h * period_days / 10", value: "1825", shown: "1,825", periodDays: "182.5" }]);
+  assert.equal(citeFigure(tok("1,825"), k).kind, "uncited"); // a constant typed as an input that no page or question prints does not ground it
+  assert.equal(citeFigure(tok("182.5"), k, { sentence: "over 182.5 days" }).kind, "uncited");
+  const printed = daysLedger();
+  assert.equal(citeFigure(tok("182.5"), printed, { sentence: "over 182.5 days" }).kind, "calc"); // while a printed operand does
+});
+
+test("period_days: the day count must start where the number starts, not inside a longer number", () => {
+  const l = daysLedger({ days: "25" });
+  assert.equal(citeFigure(tok("25"), l, { sentence: "Over 125 days the company opened 25 stores." }).kind, "uncited");
+  assert.equal(citeFigure(tok("25"), l, { sentence: "Over 25 days the company opened stores." }).kind, "calc");
+});
+
+test("the formula reads with the day count in it, and the entry says it is assumed; also through an earlier step", () => {
+  const l = new Ledger();
+  l.addUser("What is the days sales outstanding?");
+  page(l, "filings/q.pdf", 3, INC);
+  calc(l, 1, { ar: "21,837", sales: "210,328" }, [
+    { name: "x", expr: "ar / sales * period_days", value: "18.9477982009", shown: "18.9", periodDays: "182.5" },
+    { name: "y", expr: "x * 2", value: "37.8955964018", shown: "37.9" },
+  ]);
+  const f = formulaOf(l.calcRecs[0], l);
+  assert.match(f.text, /18\.9 = 21,837 \/ 210,328 \* 182\.5/);
+  assert.deepEqual(f.assumed, ["period_days = 182.5 (the days the period covers; chosen, not a printed figure)"]);
+  const g = formulaOf(l.calcRecs[1], l);
+  assert.match(g.text, /\* 182\.5/); // the earlier step is inlined with the number in it
+  assert.equal(g.assumed.length, 1);
+  assert.ok(calcEntryLines({ ref: 2, step: l.calcRecs[0], inputsFrom: [1] }, l).some((x) => /^ {4}assumed: period_days = 182\.5/.test(x)));
+  assert.equal(formulaOf(working().calcRecs[0], working()).assumed.length, 0); // a calculation without it says nothing
 });

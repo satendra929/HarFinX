@@ -151,6 +151,28 @@ function statementOf(line: string): string | undefined {
   return hit.id;
 }
 
+const STATEMENT_SPAN = 12;
+
+/**
+ * With no Notes to anchor them, the statements are the group of at most STATEMENT_SPAN + 1 pages that holds the most
+ * kinds of statement (the earliest group wins a tie), and each kind shows its first page inside that group. Taking
+ * each kind's last page in the whole file lets a later page that merely starts like a statement title (an MD&A section
+ * such as "Balance Sheet and Funding Sources") pull one kind far from the others and drop all of them. The earliest
+ * group and first pages keep a filing that prints a second set of statements after the first (a subsidiary registrant
+ * or a partnership beside the parent) on the first set, which is the filer's own.
+ */
+function statementGroup(stmtPages: ReadonlyMap<string, number[]>): { id: string; page: number }[] {
+  const all = [...stmtPages].flatMap(([id, ps]) => ps.map((page) => ({ id, page }))).sort((x, y) => x.page - y.page);
+  let best: { id: string; page: number }[] = [];
+  for (const a of all) {
+    const first = new Map<string, number>();
+    for (const s of all) if (s.page >= a.page && s.page <= a.page + STATEMENT_SPAN) first.set(s.id, Math.min(first.get(s.id) ?? Infinity, s.page));
+    const group = [...first].map(([id, page]) => ({ id, page }));
+    if (group.length > best.length) best = group; // strictly more kinds: on a tie the earlier group stays
+  }
+  return best;
+}
+
 function statementPages(pages: readonly string[], skip: ReadonlySet<number>): Map<string, number[]> {
   const out = new Map<string, number[]>();
   pages.forEach((text, pi) => {
@@ -233,15 +255,18 @@ export function buildOutline(pages: readonly string[]): Outline {
     const stmts: OutlineEntry[] = [];
     const note1 = notes[0]?.page;
     const lastOf = (ps: number[]) => (note1 === undefined ? ps[ps.length - 1] : ps.filter((p) => p < note1).pop());
-    const picked = [...stmtPages].flatMap(([id, ps]) => {
-      const p = lastOf(ps);
-      return p === undefined ? [] : [{ id, page: p }];
-    });
+    const picked =
+      note1 === undefined
+        ? statementGroup(stmtPages)
+        : [...stmtPages].flatMap(([id, ps]) => {
+            const p = lastOf(ps);
+            return p === undefined ? [] : [{ id, page: p }];
+          });
     if (picked.length) {
       const top = Math.max(...picked.map((s) => s.page));
       const lo = Math.min(...picked.map((s) => s.page));
-      const ok = note1 !== undefined ? note1 - top <= 3 : picked.length >= 3 && top - lo <= 12;
-      if (ok) for (const s of picked) if (s.page >= top - 11) stmts.push({ kind: "statement", id: s.id, title: "", from: s.page });
+      const ok = note1 !== undefined ? note1 - top <= 3 : picked.length >= 3 && top - lo <= STATEMENT_SPAN;
+      if (ok) for (const s of picked) if (s.page >= top - STATEMENT_SPAN) stmts.push({ kind: "statement", id: s.id, title: "", from: s.page });
     }
     stmts.sort((a, b) => a.from - b.from);
 

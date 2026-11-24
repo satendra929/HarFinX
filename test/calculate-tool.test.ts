@@ -113,7 +113,7 @@ test("tool is sequential and its prompt footprint stays small", () => {
     assert.equal(tool.executionMode, "sequential");
     const size = tool.description.length + JSON.stringify(tool.parameters).length;
     assert.ok(size < 2600, `${shape}: ${size} characters`);
-    assert.ok(size < 2150, `${shape}: ${size} characters (the budget with the finance functions; raise it only on purpose)`);
+    assert.ok(size < 2300, `${shape}: ${size} characters (the budget with the finance functions; raise it only on purpose: 2,150 to 2,300 on 2026-11-23 for the period_days parameter, 176 characters)`);
   }
 });
 
@@ -246,4 +246,76 @@ test("calcOf: the record keeps the inputs with their names, and each step's expr
   assert.deepEqual(c.steps[0].literals, ["100"]);
   assert.deepEqual(c.steps[1].calls, ["pct_change"]);
   assert.deepEqual(calcOf(undefined), { inputs: [], named: [], steps: [] }); // any other result: nothing
+});
+
+// ---- the days the period covers: period_days, the days functions' last argument, the steering note ------------------
+
+const PAGE_DAYS = "Net sales 210,328 Receivables 21,837 Cost of sales 113,202 Inventories 6,331";
+
+test("period_days: declared on the call, usable by name in an expression and as the last argument of a days function; the result says so", async () => {
+  const tool = calculateTool(withSource(PAGE_DAYS), "expr");
+  const a = await run(tool, { inputs: { ar: "21,837", sales: "210,328" }, expr: "(ar / sales) * period_days", dp: 1, period_days: 182.5 });
+  assert.match(a.content[0].text, /result = 18\.9\s/);
+  assert.match(a.content[0].text, /period_days = 182\.5 \(the days the period covers: say so in the answer\)/);
+  assert.equal(a.details.steps[0].periodDays, "182.5");
+  assert.deepEqual(a.details.steps[0].literals, []); // the name is not a literal: nothing to trace
+  const b = await run(tool, { inputs: { ar: "21,837", sales: "210,328" }, expr: "dso_ending(sales, ar, period_days)", dp: 1, period_days: "182.5" }); // a numeric string is accepted
+  assert.match(b.content[0].text, /result = 18\.9\s/);
+  const c = await run(tool, { inputs: { ar: "21,837", sales: "210,328" }, expr: "dso_ending(sales, ar)", dp: 1 }); // the default is a full year
+  assert.match(c.content[0].text, /result = 37\.9\s/);
+  assert.equal(c.details.steps[0].periodDays, undefined);
+});
+
+test("period_days: only plain digits with at most two decimals are accepted (no hex, exponent, sign or float noise)", async () => {
+  const tool = calculateTool(withSource(PAGE_DAYS), "expr");
+  const go = (d: unknown) => run(tool, { inputs: { a: "21,837" }, expr: "a * period_days", period_days: d });
+  for (const good of [1, 91, 182.5, 365, 371, "90", "182.5", " 91 ", "91.25"]) await assert.doesNotReject(go(good), String(good));
+  for (const bad of ["0x10", "1e2", "+90", "-90", "90.255", "1000", "", " ", 1.1 + 2.2, 90.123, null, true, {}, "9 0"]) await assert.rejects(go(bad), /period_days must be/, String(bad));
+});
+
+test("period_days: the range 1 to 371, a reserved name, and a use without a declaration are refused with a readable message", async () => {
+  const tool = calculateTool(withSource(PAGE_DAYS), "expr");
+  const ok = (d: unknown) => run(tool, { inputs: { a: "21,837" }, expr: "a * period_days", period_days: d });
+  await assert.doesNotReject(ok(1));
+  await assert.doesNotReject(ok(371));
+  for (const bad of [0, 0.5, 371.0001, 400, -5, "abc", Number.NaN]) await assert.rejects(ok(bad), /period_days must be/, String(bad));
+  await assert.rejects(run(tool, { inputs: { period_days: "182" }, expr: "period_days * 2" }), /reserved/);
+  await assert.rejects(run(calculateTool(withSource(PAGE_DAYS), "steps"), { inputs: { a: "21,837" }, steps: [{ name: "period_days", expr: "a * 2" }] }), /reserved/);
+  await assert.rejects(run(tool, { inputs: { a: "21,837" }, expr: "a * period_days" }), /period_days is not set: pass the days the period covers/);
+  await assert.rejects(run(tool, { inputs: { a: "21,837", s: "210,328" }, expr: "dso_ending(s, a, 372)" }), /days must be from 1 to 371/);
+  await assert.rejects(run(tool, { inputs: { a: "21,837", s: "210,328" }, expr: "dso_ending(s, a, 0)" }), /days must be from 1 to 371/);
+});
+
+test("the pointer to period_days: names that are days (days, days_in_period, num_days) get it; names that only contain the letters (holidays, today, monday) do not", async () => {
+  const tool = calculateTool(withSource(PAGE_DAYS), "expr");
+  for (const name of ["days", "days_in_period", "num_days", "Days"]) assert.match((await run(tool, { inputs: { [name]: "182.5", ar: "21,837" }, expr: `ar * ${name}` })).content[0].text, /give it as period_days/, name);
+  for (const name of ["holidays", "today", "monday", "daysales"]) assert.doesNotMatch((await run(tool, { inputs: { [name]: "182.5", ar: "21,837" }, expr: `ar * ${name}` })).content[0].text, /period_days/, name);
+});
+
+test("the day count as an input: an input named like days that is not printed gets a pointer to period_days; other names do not", async () => {
+  const tool = calculateTool(withSource(PAGE_DAYS), "expr");
+  const a = await run(tool, { inputs: { days_in_period: "182.5", ar: "21,837" }, expr: "ar * days_in_period" });
+  assert.match(a.content[0].text, /WARNING: input "days_in_period" = "182\.5" was not found .* give it as period_days/);
+  const b = await run(tool, { inputs: { x: "182.5", ar: "21,837" }, expr: "ar * x" });
+  assert.match(b.content[0].text, /WARNING: input "x" = "182\.5" was not found/);
+  assert.doesNotMatch(b.content[0].text, /period_days/);
+});
+
+test("the days note: a hand-written step with 360, 365 or 366 or period_days and no days function; never with one, never for other steps", async () => {
+  const tool = calculateTool(withSource(PAGE_DAYS), "expr");
+  const note = /NOTE: if this is a days ratio, dso, dio and dpo \(each _ending or _average\) compute it/;
+  assert.match((await run(tool, { inputs: { ar: "21,837", s: "210,328" }, expr: "ar / s * 365" })).content[0].text, note);
+  assert.match((await run(tool, { inputs: { ar: "21,837", s: "210,328" }, expr: "ar / s * 366" })).content[0].text, note);
+  assert.match((await run(tool, { inputs: { ar: "21,837", s: "210,328" }, expr: "ar / s * period_days", period_days: 90 })).content[0].text, note);
+  assert.doesNotMatch((await run(tool, { inputs: { ar: "21,837", s: "210,328" }, expr: "dso_ending(s, ar)" })).content[0].text, note);
+  assert.doesNotMatch((await run(tool, { inputs: { ar: "21,837", s: "210,328" }, expr: "dso_ending(s, ar, period_days)", period_days: 90 })).content[0].text, note);
+  assert.doesNotMatch((await run(tool, { inputs: { ar: "21,837", s: "210,328" }, expr: "ar / s" })).content[0].text, note);
+  assert.doesNotMatch((await run(tool, { inputs: { ar: "21,837", s: "210,328" }, expr: "ar / s * 364" })).content[0].text, note); // not a day count by structure
+});
+
+test("calcOf carries period_days; an older record without it still reads", async () => {
+  const tool = calculateTool(withSource(PAGE_DAYS), "expr");
+  const r = await run(tool, { inputs: { ar: "21,837" }, expr: "ar * period_days", period_days: 91.25 });
+  assert.equal(calcOf(r).steps[0].periodDays, "91.25");
+  assert.equal(calcOf({ details: { inputs: [], steps: [{ name: "a", expr: "1 + 1", value: "2", shown: "2" }] } }).steps[0].periodDays, undefined);
 });

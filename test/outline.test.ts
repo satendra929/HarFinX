@@ -143,6 +143,50 @@ test("statements after the last Item: that Item's range stops before them", () =
   assert.equal(o.entries.find((e) => e.id === "Item 15")?.to, 19);
 });
 
+test("no Notes found: the statements are the group of nearby pages, not the last page of each kind", () => {
+  const pages = fill(60);
+  pages[4] = page("PART I. FINANCIAL INFORMATION", "Item 1. Financial Statements (Unaudited)");
+  pages[5] = table("Consolidated Statements of Earnings");
+  pages[6] = table("Consolidated Balance Sheets");
+  pages[7] = table("Consolidated Statements of Changes in Shareholders' Equity");
+  pages[8] = table("Consolidated Statements of Cash Flows");
+  pages[29] = page("Item 2. Management's Discussion and Analysis");
+  pages[39] = table("Balance Sheet and Funding Sources"); // MD&A page that starts like a statement title
+  pages[49] = page("Item 6. Exhibits");
+  const o = buildOutline(pages);
+  assert.deepEqual(o.entries.filter((e) => e.kind === "statement").map((e) => `${e.id}@${e.from}`), ["Income statement@6", "Balance sheet@7", "Equity statement@8", "Cash flow statement@9"]);
+  assert.equal(o.entries.filter((e) => e.kind === "note").length, 0);
+});
+
+test("no Notes found and fewer than three kinds in any one group: no statements shown", () => {
+  const pages = fill(60);
+  pages[4] = page("Item 1. Financial Statements");
+  pages[5] = table("Consolidated Statements of Earnings");
+  pages[6] = table("Consolidated Balance Sheets");
+  pages[29] = page("Item 2. Management's Discussion and Analysis");
+  pages[39] = table("Consolidated Statements of Cash Flows");
+  pages[49] = page("Item 6. Exhibits");
+  assert.deepEqual(buildOutline(pages).entries.filter((e) => e.kind === "statement"), []);
+});
+
+test("no Notes found and a second registrant's statements follow the first: the first set is shown", () => {
+  const pages = fill(80);
+  for (const at of [30, 40]) {
+    pages[at] = table("Consolidated Statements of Income");
+    pages[at + 2] = table("Consolidated Balance Sheets");
+    pages[at + 4] = table("Consolidated Statements of Cash Flows");
+  }
+  assert.deepEqual(buildOutline(pages).entries.filter((e) => e.kind === "statement").map((e) => `${e.id}@${e.from}`), ["Income statement@31", "Balance sheet@33", "Cash flow statement@35"]);
+});
+
+test("no Notes found: a group that spans the full 13 pages keeps its first statement", () => {
+  const pages = fill(80);
+  pages[49] = table("Consolidated Statements of Operations");
+  pages[55] = table("Consolidated Balance Sheets");
+  pages[61] = table("Consolidated Statements of Cash Flows");
+  assert.deepEqual(buildOutline(pages).entries.filter((e) => e.kind === "statement").map((e) => `${e.id}@${e.from}`), ["Income statement@50", "Balance sheet@56", "Cash flow statement@62"]);
+});
+
 test("a title on the next line; a running 'Item 1' header above the real heading takes its title", () => {
   const pages = fill(10);
   pages[0] = page("Item 1", "Business");

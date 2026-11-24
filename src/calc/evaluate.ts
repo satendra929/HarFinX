@@ -2,10 +2,14 @@
 // object-property lookups: names resolve through Maps, so "constructor" or "__proto__" are just unknown names.
 import { FUNCTION_MAP } from "./functions.ts";
 import { CalcError, D, checkFinite, displayLossPercent, parseInputLiteral, shownValue, sig12, type Num } from "./num.ts";
-import { callsOf, literalsOf, parse, type Node } from "./parse.ts";
-import { nearNames, power } from "./functions.ts";
+import { callsOf, literalsOf, namesOf, parse, type Node } from "./parse.ts";
+import { nearNames, PERIOD_DAYS_MAX, PERIOD_DAYS_MIN, power } from "./functions.ts";
+export { PERIOD_DAYS_MAX, PERIOD_DAYS_MIN };
 
 export const RUN_LIMITS = { maxInputs: 60, maxSteps: 30, maxCalls: 100, maxArgs: 50 };
+
+/** The one name a calculation may use for the days its period covers: a convention declared on the call, not a printed figure. */
+export const PERIOD_DAYS = "period_days";
 
 export interface StepInput {
   name: string;
@@ -29,6 +33,8 @@ export interface StepResult {
   displayLoss?: string;
   calls: string[];
   literals: string[]; // numeric literals written in the expression
+  /** The day count declared on the call, when this step's expression names it (period_days). */
+  periodDays?: string;
 }
 export interface RunResult {
   inputs: InputResult[];
@@ -38,17 +44,30 @@ export interface RunResult {
 const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,39}$/;
 
 function checkName(name: string, kind: string): void {
+  if (name === PERIOD_DAYS) throw new CalcError(`${kind} name "${PERIOD_DAYS}" is reserved: it is the days the period covers, given as the ${PERIOD_DAYS} argument of calculate`);
   if (typeof name !== "string" || !NAME.test(name)) throw new CalcError(`${kind} name "${String(name).slice(0, 40)}" must start with a letter and use only letters, digits and _ (e.g. net_sales_2019, not 2019_net_sales), at most 40 characters`);
   // A name may equal a function name (a step called `ratio` is natural): the parser tells a call, `ratio(`, from a name.
 }
 
-export function runProgram(inputs: Record<string, string>, steps: StepInput[]): RunResult {
+export function runProgram(inputs: Record<string, string>, steps: StepInput[], opts: { periodDays?: string } = {}): RunResult {
   const entries = Object.entries(inputs ?? {});
   if (entries.length > RUN_LIMITS.maxInputs) throw new CalcError(`too many inputs (limit ${RUN_LIMITS.maxInputs})`);
   if (!Array.isArray(steps) || steps.length === 0) throw new CalcError("steps must contain at least one step");
   if (steps.length > RUN_LIMITS.maxSteps) throw new CalcError(`too many steps (limit ${RUN_LIMITS.maxSteps})`);
 
   const env = new Map<string, Num>();
+  let periodDays: string | undefined;
+  if (opts.periodDays !== undefined) {
+    let d: Num;
+    try {
+      d = new D(opts.periodDays);
+    } catch {
+      throw new CalcError(`${PERIOD_DAYS} must be a number from ${PERIOD_DAYS_MIN} to ${PERIOD_DAYS_MAX} (365 is a full year)`);
+    }
+    if (!d.isFinite() || d.lt(PERIOD_DAYS_MIN) || d.gt(PERIOD_DAYS_MAX)) throw new CalcError(`${PERIOD_DAYS} must be from ${PERIOD_DAYS_MIN} to ${PERIOD_DAYS_MAX} (365 is a full year; ${PERIOD_DAYS_MAX} allows a 53-week year), got ${String(opts.periodDays).slice(0, 20)}`);
+    env.set(PERIOD_DAYS, d);
+    periodDays = d.toString();
+  }
   const inputResults: InputResult[] = [];
   for (const [name, literal] of entries) {
     checkName(name, "input");
@@ -65,7 +84,7 @@ export function runProgram(inputs: Record<string, string>, steps: StepInput[]): 
         return new D(n.v);
       case "name": {
         const v = env.get(n.name);
-        if (!v) throw new CalcError(`${where}: unknown name "${n.name}". Available: ${[...env.keys()].join(", ") || "(none)"}`);
+        if (!v) throw new CalcError(n.name === PERIOD_DAYS ? `${where}: ${PERIOD_DAYS} is not set: pass the days the period covers as the ${PERIOD_DAYS} argument of calculate` : `${where}: unknown name "${n.name}". Available: ${[...env.keys()].join(", ") || "(none)"}`);
         return v;
       }
       case "neg":
@@ -107,7 +126,7 @@ export function runProgram(inputs: Record<string, string>, steps: StepInput[]): 
     const value = evalNode(tree, `step ${i + 1} "${s.name}"`);
     env.set(s.name, value);
     const pct = s.pct === true;
-    results.push({ name: s.name, expr: s.expr, value, shown: shownValue(value, s.dp, pct), full: sig12(value), pct, displayLoss: displayLossPercent(value, s.dp, pct), calls: [...callsOf(tree)], literals: literalsOf(tree) });
+    results.push({ name: s.name, expr: s.expr, value, shown: shownValue(value, s.dp, pct), full: sig12(value), pct, displayLoss: displayLossPercent(value, s.dp, pct), calls: [...callsOf(tree)], literals: literalsOf(tree), ...(periodDays !== undefined && namesOf(tree).includes(PERIOD_DAYS) ? { periodDays } : {}) });
   }
   return { inputs: inputResults, steps: results };
 }
