@@ -271,6 +271,7 @@ export interface CalcRec {
 export class Ledger {
   private byCanon = new Map<string, Rec[]>();
   private calcs: CalcRec[] = [];
+  private snippets = new Map<string, { file: string; page: number; q: number }>(); // number -> a search result of this chat that printed it
   private q = 0; // questions asked in this chat so far
 
   private add(origin: "S" | "U", label: string, text: string, meta?: SourceMeta): void {
@@ -289,6 +290,20 @@ export class Ledger {
   /** Text from the source that the model was actually shown (footers excluded by the caller). With `meta`, each figure also remembers its row. */
   addSource(label: string, text: string, meta?: SourceMeta): void {
     this.add("S", label, text, meta);
+  }
+  /**
+   * Numbers a search result printed in its snippets: a pointer to the page, never a source (they do not enter the ledger as read text).
+   * Kept so a calculation that uses such a number can be told which page to open.
+   */
+  addSnippets(file: string, text: string): void {
+    for (const m of text.matchAll(/^page (\d+)[^\n]*\n {2}([^\n]*)$/gm)) {
+      for (const t of extractNumbers(normalise(m[2]))) this.snippets.set(t.canon, { file, page: Number(m[1]), q: this.q });
+    }
+  }
+  /** The page of a search result of the question being answered whose snippet printed this number. */
+  snippetFor(t: NumToken): { file: string; page: number } | undefined {
+    const s = this.snippets.get(t.canon);
+    return s && s.q === this.q ? { file: s.file, page: s.page } : undefined;
   }
   /** The user's message at the start of a question; it also counts the question. */
   addUser(text: string): void {
@@ -330,6 +345,7 @@ export class Ledger {
   reset(): void {
     this.byCanon.clear();
     this.calcs = [];
+    this.snippets.clear();
     this.q = 0;
   }
   get size(): number {

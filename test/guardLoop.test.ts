@@ -58,7 +58,7 @@ test("call limit: a model that ignores the refusal and calls again is stopped", 
   await r.agent.prompt("question");
   assert.ok(r.guard.tripped);
   assert.equal(r.toolRuns(), 2);
-  assert.notEqual(r.last().content?.[0]?.text, "never reached");
+  assert.ok(!JSON.stringify(r.agent.state.messages).includes("never reached")); // the scripted answer is nowhere in the conversation
 });
 
 test("output budget: refused softly after the budget is spent, and the model can still answer", async () => {
@@ -82,5 +82,5 @@ test("a refusal inside a batch whose other call ran stops the question: the mode
   await r.agent.prompt("question");
   assert.ok(r.guard.tripped);
   assert.match(r.guard.tripped!, /output limit/);
-  assert.notEqual(r.last().content?.[0]?.text, "late answer"); // before the fix the loop went on and the model wrote this
+  assert.ok(!JSON.stringify(r.agent.state.messages).includes("late answer")); // before the fix the loop went on and the model wrote this
 });

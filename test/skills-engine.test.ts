@@ -7,9 +7,9 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "
 import { openWorkspace, PROJECT_ROOT, type Workspace } from "../src/workspace.ts";
 import { createDocStore } from "../src/documents/store.ts";
 import type { ParsedPdf } from "../src/documents/pdf.ts";
-import { createEngine, type Engine, SKILLS_PROMPT, SYSTEM_PROMPT, systemPromptFor } from "../src/engine.ts";
+import { createEngine, type Engine, RATIO_PROMPT, SKILLS_PROMPT, SYSTEM_PROMPT, systemPromptFor } from "../src/engine.ts";
 import { reasoningProfile } from "../src/reasoning.ts";
-import { loadConfig } from "../src/config.ts";
+import { parseContextConfig } from "../src/contextSettings.ts";
 import { discoverSkills, EMPTY_CATALOG, type SkillCatalog } from "../src/skills/catalog.ts";
 import { SKILL_NOTICE } from "../src/tools/readSkill.ts";
 
@@ -65,7 +65,7 @@ function rig(opts: { skills?: SkillCatalog; filesEnabled?: boolean; pages?: stri
     audit: { write: (type, data) => void audit.push({ type, data: (data ?? {}) as Record<string, any> }) },
     filesEnabled: opts.filesEnabled ?? true,
     calcShape: "expr",
-    context: loadConfig({}).context,
+    context: parseContextConfig({}), // not loadConfig(): that would read a local .env
     docs: createDocStore(ws, async (): Promise<ParsedPdf> => ({ pages: opts.pages ?? [PAGE] })),
     ...(opts.skills ? { skills: opts.skills } : {}),
     ...(opts.statementTool === undefined ? {} : { statementTool: opts.statementTool }),
@@ -286,4 +286,18 @@ test("/skills with no folder says so", () => {
   const r = rig({ skills: EMPTY_CATALOG });
   r.engine.skillsCommand();
   assert.match(r.text(), /No skills folder is in use/);
+});
+
+// ---- F5: the ratio sentences (RATIO_GUIDANCE=on) ----------------------------------------------------
+
+test("the ratio sentences: placed once before the arithmetic rule, absent by default, removable to give the old prompt, general (no digits, no names)", () => {
+  assert.equal(systemPromptFor(false, false), SYSTEM_PROMPT); // the default prompt is unchanged
+  const p = systemPromptFor(false, false, true);
+  assert.equal(p.split(RATIO_PROMPT).length, 2);
+  assert.ok(p.indexOf(RATIO_PROMPT) < p.indexOf("Never do arithmetic yourself:"));
+  assert.equal(p.replace(RATIO_PROMPT, ""), SYSTEM_PROMPT);
+  const both = systemPromptFor(true, true, true); // with the statement tool and skills on as well
+  assert.ok(both.includes(RATIO_PROMPT) && both.includes(SKILLS_PROMPT));
+  assert.doesNotMatch(RATIO_PROMPT, /\d/); // no figure, year or threshold
+  assert.doesNotMatch(RATIO_PROMPT, /\b(Apple|Boeing|Goldman|10-K|10-Q|SECQUE|FinanceBench)\b/i);
 });

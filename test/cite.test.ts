@@ -60,7 +60,7 @@ test("a percent is not the twin of a plain ratio; it is when the expression itse
   page(l, "f.pdf", 1, ["T", "(in millions)", "Quick assets  |  800  |  1", "Current liabilities  |  509  |  2"]);
   calc(l, 1, { a: "800", b: "509" }, [{ name: "ratio", expr: "a / b", value: "1.5717", shown: "1.57" }]);
   assert.equal(citeFigure(tok("1.57"), l).kind, "calc");
-  assert.notEqual(citeFigure(tok("1.57%"), l).kind, "calc"); // "1.57%" is the model's own conversion of the ratio
+  assert.equal(citeFigure(tok("1.57%"), l).kind, "uncited"); // "1.57%" is the model's own conversion of the ratio
   const m = new Ledger();
   m.addUser("q");
   page(m, "f.pdf", 1, ["T", "(in millions)", "Sales  |  1,000  |  1", "Cost  |  887  |  2"]);
@@ -341,4 +341,148 @@ test("the formula reads with the day count in it, and the entry says it is assum
   assert.equal(g.assumed.length, 1);
   assert.ok(calcEntryLines({ ref: 2, step: l.calcRecs[0], inputsFrom: [1] }, l).some((x) => /^ {4}assumed: period_days = 182\.5/.test(x)));
   assert.equal(formulaOf(working().calcRecs[0], working()).assumed.length, 0); // a calculation without it says nothing
+});
+
+// ---- F1: trailing zeros, the current question, a page quote under a failed step ------------------------
+
+test("a figure with fewer decimals equals a shown text whose extra decimals are zeros; never one with more, never a rounding", () => {
+  const l = new Ledger();
+  l.addUser("q");
+  page(l, "f.pdf", 1, ["T", "(in thousands)", "Cash  |  98,310  |  1", "Debt  |  1,000  |  2"]);
+  calc(l, 1, { a: "98,310", b: "1,000" }, [
+    { name: "s1", expr: "a + b - b", value: "98310", shown: "98310.00" },
+    { name: "s2", expr: "a / b", value: "98.31", shown: "98.31" },
+    { name: "s3", expr: "a / b / 4", value: "24.5775", shown: "24.58" },
+  ]);
+  assert.equal(citeFigure(tok("$98,310"), l).kind, "calc");
+  assert.equal(citeFigure(tok("98,310.0"), l).kind, "calc");
+  assert.equal(citeFigure(tok("98,310.000"), l).kind, "uncited"); // more decimals than the step shows or the page prints: nothing
+  assert.equal(citeFigure(tok("98.31"), l).kind, "calc");
+  assert.equal(citeFigure(tok("98.3"), l).kind, "uncited"); // a rounding of 98.31, not the same value
+  assert.equal(citeFigure(tok("24.58"), l).kind, "calc");
+  assert.equal(citeFigure(tok("24.6"), l).kind, "uncited");
+  assert.equal(citeFigure(tok("24.5"), l).kind, "uncited");
+});
+
+test("a percent still needs a percent: a trailing-zero twin of a plain step is not a percent", () => {
+  const l = new Ledger();
+  l.addUser("q");
+  page(l, "f.pdf", 1, ["T", "(in millions)", "A  |  500  |  1", "B  |  1,000  |  2"]);
+  calc(l, 1, { a: "500", b: "1,000" }, [{ name: "r", expr: "a / b", value: "0.5", shown: "0.50" }]);
+  assert.equal(citeFigure(tok("0.5"), l).kind, "calc");
+  assert.equal(citeFigure(tok("0.5%"), l).kind, "uncited");
+});
+
+test("only a calculation of the current question is looked at first: a page row with the same digits wins over an old step", () => {
+  const l = new Ledger();
+  l.addUser("first question");
+  page(l, "f.pdf", 1, ["T", "(in millions)", "A  |  500  |  1", "B  |  1,000  |  2"]);
+  calc(l, 1, { a: "500", b: "1,000" }, [{ name: "old", expr: "a + b - 1000", value: "500", shown: "500" }]);
+  assert.equal(citeFigure(tok("500"), l).kind, "calc");
+  l.addUser("second question");
+  const c = citeFigure(tok("500"), l);
+  assert.equal(c.kind, "quote"); // the digits are printed on the page the model read; the old step no longer takes them
+  assert.equal(stepFor(tok("500"), l), undefined);
+  assert.equal(stepFor(tok("500"), l, "earlier")?.name, "old");
+});
+
+test("a figure that only an earlier question's calculation explains is still cited to it", () => {
+  const l = new Ledger();
+  l.addUser("first question");
+  page(l, "f.pdf", 1, ["T", "(in millions)", "A  |  500  |  1", "B  |  1,000  |  2"]);
+  calc(l, 1, { a: "500", b: "1,000" }, [{ name: "avg", expr: "(a + b) / 2", value: "750", shown: "750" }]);
+  l.addUser("second question");
+  const c = citeFigure(tok("750"), l);
+  assert.equal(c.kind, "calc");
+  assert.equal(c.kind === "calc" && c.step.name, "avg");
+});
+
+test("a failed calculation: the same digits printed on a row about the same thing are that quote; otherwise the figure stays uncited with the step's reason", () => {
+  const make = () => {
+    const l = new Ledger();
+    l.addUser("q");
+    page(l, "f.pdf", 1, ["T", "(in millions)", "Net sales  |  8,890  |  1", "Other income  |  7,891  |  2"]);
+    calc(l, 1, { s: "8,890", x: "999" }, [{ name: "r", expr: "s - x", value: "7891", shown: "7,891" }]);
+    return l;
+  };
+  const about = citeFigure(tok("7,891"), make(), { sentence: "Other income was 7,891 million." });
+  assert.equal(about.kind, "quote"); // the figure is printed on a row the sentence is about
+  assert.match(about.kind === "quote" ? about.afterFailedStep ?? "" : "", /999/); // and the audit says it came after a failed step
+  const unrelated = citeFigure(tok("7,891"), make(), { sentence: "Employees numbered 7,891 in total." });
+  assert.equal(unrelated.kind, "uncited"); // the digits coincide with an unrelated row: the repair must still see the invented input
+  assert.match(unrelated.kind === "uncited" ? unrelated.reason : "", /999/);
+  assert.equal(citeFigure(tok("7,891"), make()).kind, "uncited"); // no words around the figure: nothing says the row is about it
+  const m = new Ledger();
+  m.addUser("q");
+  page(m, "f.pdf", 1, ["T", "(in millions)", "Sales  |  8,890  |  1"]);
+  calc(m, 1, { s: "8,890", x: "999" }, [{ name: "r", expr: "s - x", value: "7891", shown: "7,891" }]);
+  assert.equal(citeFigure(tok("7,891"), m, { sentence: "Sales were 7,891." }).kind, "uncited"); // not printed at all
+});
+
+test("a percent step's trailing-zero twin: 10% for a shown 10.0%, never plain 10 for it", () => {
+  const l = new Ledger();
+  l.addUser("q");
+  page(l, "f.pdf", 1, ["T", "(in millions)", "A  |  100  |  1", "B  |  1,000  |  2"]);
+  calc(l, 1, { a: "100", b: "1,000" }, [{ name: "share", expr: "a / b", value: "0.1", shown: "10.0%", pct: true }]);
+  assert.equal(citeFigure(tok("10%"), l).kind, "calc");
+  assert.equal(citeFigure(tok("10.0%"), l).kind, "calc");
+  assert.equal(citeFigure(tok("10.00%"), l).kind, "uncited"); // more decimals than the step shows
+});
+
+test("a current-question step that failed is not rescued by an earlier question's step with the same digits (and a step of question zero is current)", () => {
+  const l = new Ledger();
+  l.addUser("first question");
+  page(l, "f.pdf", 1, ["T", "(in millions)", "A  |  500  |  1", "B  |  1,000  |  2"]);
+  calc(l, 1, { a: "500", b: "1,000" }, [{ name: "avg", expr: "(a + b) / 2", value: "750", shown: "750" }]);
+  l.addUser("second question");
+  calc(l, 2, { a: "500", z: "999" }, [{ name: "bad", expr: "a + z - 749", value: "750", shown: "750", literals: ["749"] }]);
+  assert.equal(citeFigure(tok("750"), l).kind, "uncited");
+  const zero = new Ledger(); // no addUser: question 0, the calculation belongs to it
+  page(zero, "f.pdf", 1, ["T", "(in millions)", "A  |  500  |  1", "B  |  1,000  |  2"]);
+  calc(zero, 1, { a: "500", b: "1,000" }, [{ name: "sum", expr: "a + b", value: "1500", shown: "1,500" }]);
+  assert.equal(citeFigure(tok("1,500"), zero).kind, "calc");
+});
+
+test("an input that equals a step's shown text is bound to the latest step recorded before it, the current question's first", () => {
+  const l = new Ledger();
+  l.addUser("first question");
+  page(l, "f.pdf", 1, ["T", "(in millions)", "A  |  500  |  1", "B  |  1,000  |  2"]);
+  calc(l, 1, { z: "999" }, [{ name: "old", expr: "z + 1", value: "750", shown: "750", literals: ["1"] }]); // an earlier question's step that cannot be traced
+  l.addUser("second question");
+  calc(l, 2, { a: "500", b: "1,000" }, [{ name: "good", expr: "(a + b) / 2", value: "750", shown: "750", literals: ["2"] }]);
+  calc(l, 3, { v: "750" }, [{ name: "next", expr: "v / 2", value: "375", shown: "375", literals: ["2"] }]);
+  const c = citeFigure(tok("375"), l);
+  assert.equal(c.kind, "calc");
+  assert.deepEqual(c.kind === "calc" ? c.operands.filter((o) => o.how === "calc").map((o) => [o.name, o.step?.name, o.step?.q]) : [], [["v", "good", 2]]); // not the old step of question 1, which cannot be traced
+});
+
+// ---- the call-time refusal and the gate: the same test, one known difference -------------------------------
+
+import { resolveStep, untraceableNumbers } from "../src/cite.ts";
+
+test("untraceableNumbers agrees with the gate's resolveStep on what is printed, asked or calculated; a calculation of constants only is the one known difference", () => {
+  const make = () => {
+    const l = new Ledger();
+    l.addUser("What is 12% of the cash?");
+    page(l, "f.pdf", 1, ["T", "(in millions)", "Cash  |  4,200  |  3,100", "Debt  |  1,500  |  1,200"]);
+    calc(l, 1, { c: "4,200", d: "1,500" }, [{ name: "net", expr: "c - d", value: "2700", shown: "2,700" }]);
+    return l;
+  };
+  // [label, inputs, expression, literals, value, shown, the call is accepted at call time, the gate accepts the step]
+  const cases: [string, Record<string, string>, string, string[], string, string, boolean, boolean][] = [
+    ["a printed input", { c: "4,200" }, "c + 1", ["1"], "4201", "4,201", true, true],
+    ["an input printed nowhere", { x: "9,876" }, "x + 1", ["1"], "9877", "9,877", false, false],
+    ["a number from the question", { r: "12%" }, "r * 2", ["2"], "0.24", "0.24", true, true],
+    ["an earlier step's shown value", { n: "2,700" }, "n * 2", ["2"], "5400", "5,400", true, true],
+    ["an expression number printed nowhere", { c: "4,200" }, "c * 0.41", ["0.41"], "1722", "1,722", false, false],
+    ["constants only (the known difference: no printed number behind it)", {}, "12 * 100", ["12", "100"], "1200", "1,200", true, false],
+  ];
+  for (const [label, inputs, expr, literals, value, shown, accepted, gate] of cases) {
+    const l = make();
+    const named = Object.entries(inputs).map(([name, literal]) => ({ name, literal }));
+    const refused = untraceableNumbers(named, [{ name: "out", expr, literals }], l);
+    assert.equal(refused.length === 0, accepted, `${label}: call-time check`);
+    calc(l, 2, inputs, [{ name: "out", expr, value, shown, literals }]);
+    assert.equal(resolveStep(l.calcRecs.at(-1)!, l).ok, gate, `${label}: gate`);
+  }
 });

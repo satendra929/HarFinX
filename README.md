@@ -60,6 +60,7 @@ Two models have short names: `gemma` (the default) and `qwen`. Any installed Oll
 ## How answers are checked
 
 - **Figure check.** Before an answer is shown, each figure is checked against the pages read, the calculator and your question. If one cannot be traced, the model gets one chance to fix it. A figure that still cannot be traced is left out with a note (or shown with a warning if you set `FIGURE_FALLBACK=warn`).
+- **Calculator.** All arithmetic is done by an exact decimal calculator, never by the model. It shows each result in a short readable form, and it refuses a calculation that uses a number that is not printed on a page the model read, not in your question and not an earlier result, so the model has to read the page or work from printed numbers. An empty reply from the model is retried once. Each of these has a switch in `.env.example` if you want the old behaviour.
 - **Citations.** A mark such as `[1]` follows each figure that can be cited. The list under the answer gives the file, page, heading, units and the matching row, or for a calculation the formula and the rows its inputs came from.
 - **Traceable is not the same as right.** A citation shows that a figure was printed or calculated, not that the row, period or definition is the one you meant. Confirm on the page.
 

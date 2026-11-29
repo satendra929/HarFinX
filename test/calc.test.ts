@@ -291,3 +291,39 @@ test("period_days: a name for the call's day count; only a step that names it re
   fails(() => runProgram({ a: "5" }, [{ name: "period_days", expr: "a" }]), /reserved/);
   fails(() => run([{ name: "x", expr: "ar * period_days" }]), /period_days is not set/);
 });
+
+// ---- readable default display (F1) ------------------------------------------------------------------
+
+test("default display: at most two decimals stays exact, otherwise two decimals from 1 up and four significant digits below 1", () => {
+  const shown = (v: string) => shownValue(new D(v), undefined, false);
+  for (const [v, s] of [["2278", "2278"], ["-1500", "-1500"], ["25", "25"], ["12.5", "12.5"], ["0.05", "0.05"], ["-0.5", "-0.5"], ["0", "0"], ["1234567.5", "1234567.5"]]) assert.equal(shown(v), s, v);
+  for (const [v, s] of [["778138.888889", "778138.89"], ["1.2346", "1.23"], ["-48.0249", "-48.02"], ["1.999", "2.00"], ["0.123456", "0.1235"], ["-0.0123456", "-0.01235"], ["0.00001234567", "0.00001235"], ["0.99996", "1"]]) assert.equal(shown(v), s, v);
+  assert.equal(shownValue(new D("-0.0000000001"), undefined, false), "-0.0000000001"); // tiny values keep four significant digits, never "0"
+  assert.equal(shownValue(new D("1.2346"), undefined, false, false), "1.2346"); // CALC_DISPLAY=exact: 12 significant digits as before
+  assert.equal(shownValue(new D("0.103"), undefined, true), "10.3%"); // a percent is unchanged
+  assert.equal(shownValue(new D("0.10345"), 2, false), "0.10"); // dp is unchanged
+});
+
+test("default display never moves a value by the display-loss limit (no new rounding warning can fire)", () => {
+  for (const v of ["1.004", "1.005", "1.4949", "99.995", "0.12344999", "0.00012355", "123456.789012", "1.0000001"]) {
+    const x = new D(v);
+    const err = new D(shownValue(x, undefined, false)).minus(x).abs().div(x.abs());
+    assert.ok(err.lt(new D("0.006")), `${v}: ${err.toString()}`);
+  }
+});
+
+test("runProgram: the default display and the exact one; defaultRounded says when the text differs from the 12-digit value", () => {
+  const steps = [{ name: "a", expr: "x / y" }, { name: "b", expr: "x / 4" }, { name: "c", expr: "x / y", dp: 3 }, { name: "d", expr: "x / y", pct: true }];
+  const readable = runProgram({ x: "100", y: "7" }, steps);
+  assert.deepEqual(readable.steps.map((s) => [s.shown, s.defaultRounded]), [["14.29", true], ["25", false], ["14.286", false], ["1428.6%", false]]);
+  const exact = runProgram({ x: "100", y: "7" }, steps, { display: "exact" });
+  assert.deepEqual(exact.steps.map((s) => s.shown), ["14.2857142857", "25", "14.286", "1428.6%"]);
+  assert.equal(exact.steps[0].defaultRounded, false); // exact display: the text is the 12-digit value
+});
+
+test("runProgram: a step shown by the default display never carries a display-loss warning", () => {
+  for (const v of ["1.004", "1.005", "1.4949", "99.995", "0.12344999", "0.00012355", "123456.789012", "-3.14159", "-0.00098765"]) {
+    const r = runProgram({ x: v }, [{ name: "a", expr: "x + 0" }]);
+    assert.equal(r.steps[0].displayLoss, undefined, v);
+  }
+});

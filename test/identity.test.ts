@@ -161,24 +161,27 @@ test("store.cover: its own short look, so a full parse that is slow or fails can
     async () => ({ pages: [COVER] }), // the cover look
   );
   const full = store.pdf("a.pdf");
-  full.catch(() => {});
-  const t = Date.now();
+  let fullSettled = false;
+  full.catch(() => (fullSettled = true));
   assert.equal((await store.cover("a.pdf"))?.company, "ACME CORP");
-  assert.ok(Date.now() - t < 100, "did not wait for the full parse");
+  assert.equal(fullSettled, false, "did not wait for the full parse"); // an order check, not a stopwatch
   await assert.rejects(full, /too slow/);
   assert.equal((await store.cover("a.pdf"))?.company, "ACME CORP"); // still fine after the full parse failed
 });
 
 test("store.cover: a look that was aborted is not remembered; the file is tried again", async () => {
   let n = 0;
+  let lookBegun!: () => void;
+  const begun = new Promise<void>((res) => (lookBegun = res));
   const store = createDocStore(ws, undefined, (_b, signal) => {
     n++;
     if (n > 1) return Promise.resolve({ pages: [COVER] });
+    lookBegun();
     return new Promise<ParsedPdf>((_, reject) => signal?.addEventListener("abort", () => reject(new PdfError("aborted", "cancelled"))));
   });
   const ctl = new AbortController();
   const first = store.cover("a.pdf", ctl.signal);
-  await new Promise((r) => setTimeout(r, 30)); // the file has been read; the look is under way
+  await begun; // the loader has been called: the file has been read and the look is under way
   ctl.abort();
   assert.equal(await first, undefined);
   await new Promise((r) => setImmediate(r)); // let the cache drop it

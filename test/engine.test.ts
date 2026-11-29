@@ -9,7 +9,7 @@ import { createDocStore } from "../src/documents/store.ts";
 import { PdfError, type ParsedPdf } from "../src/documents/pdf.ts";
 import { createEngine, type Engine } from "../src/engine.ts";
 import { reasoningProfile } from "../src/reasoning.ts";
-import { loadConfig } from "../src/config.ts";
+import { parseContextConfig } from "../src/contextSettings.ts";
 import { extractNumbers, normalise } from "../src/provenance.ts";
 import * as D from "./fixtures/docKinds.ts";
 
@@ -58,6 +58,14 @@ interface RigOptions {
   readMinPages?: number;
   /** The search-first part of the read check (default off, like the product). */
   readSearchFirst?: boolean;
+  /** The model id the reasoning profile is chosen for (default "fake"; a Gemma tag has no thinking-off switch). */
+  reasoningId?: string;
+  /** The retry of an empty reply sends the fixed nudge (the engine default is on). */
+  emptyReplyNudge?: boolean;
+  /** Refuse a calculator call with an untraceable number (the rig default is off so the tests of the gate keep their calls; the engine default is on). */
+  calcRefuse?: boolean;
+  /** The ratio sentences in the system prompt (default off, like the product). */
+  ratioGuidance?: boolean;
 }
 
 function rig(opts: RigOptions = {}): Rig {
@@ -67,13 +75,12 @@ function rig(opts: RigOptions = {}): Rig {
   const audit: Rig["audit"] = [];
   const out: string[] = [];
   const err: string[] = [];
-  const cfg = loadConfig({});
   const engine = createEngine({
     io: { write: (t) => void out.push(t), error: (l) => void err.push(l) },
     provider: "ollama",
     model: faux.getModel(),
     modelId: "fake",
-    reasoning: reasoningProfile("ollama", undefined, "fake"),
+    reasoning: reasoningProfile("ollama", undefined, opts.reasoningId ?? "fake"),
     streamFn: (m, c, o) => models.streamSimple(m, c, o),
     workspace: opts.workspace ?? ws,
     audit: {
@@ -84,7 +91,7 @@ function rig(opts: RigOptions = {}): Rig {
     },
     filesEnabled: opts.filesEnabled ?? true,
     calcShape: "expr",
-    context: cfg.context,
+    context: parseContextConfig({}), // not loadConfig(): that would read a local .env
     docs: opts.docs ?? createDocStore(ws, async (): Promise<ParsedPdf> => ({ pages: opts.pages ?? [PAGE] })),
     ...(opts.statementTool === undefined ? {} : { statementTool: opts.statementTool }),
     ...(opts.fileListFirst === undefined ? {} : { fileListFirst: opts.fileListFirst }),
@@ -94,6 +101,9 @@ function rig(opts: RigOptions = {}): Rig {
     ...(opts.figureFallback ? { figureFallback: opts.figureFallback } : {}),
     ...(opts.readMinPages ? { readMinPages: opts.readMinPages } : {}),
     ...(opts.readSearchFirst ? { readSearchFirst: true } : {}),
+    ...(opts.emptyReplyNudge === undefined ? {} : { emptyReplyNudge: opts.emptyReplyNudge }),
+    calcRefuse: opts.calcRefuse ?? false,
+    ...(opts.ratioGuidance ? { ratioGuidance: true } : {}),
   });
   return { engine, faux, audit, out, err, text: () => out.join("") };
 }
@@ -179,7 +189,7 @@ test("a call that repeats an earlier one is not run: the model is told, the budg
   assert.match(seen, /same call as one already made/);
   assert.deepEqual(find(r, "guard").filter((g) => g.data.kind === "repeat").map((g) => g.data.free), [true]);
   assert.equal(find(r, "guard").filter((g) => g.data.kind === "call").length, 1); // only the first read counted
-  assert.notEqual(find(r, "run_end")[0].data.outcome, "guard_tripped");
+  assert.equal(find(r, "run_end")[0].data.outcome, "ok");
   assert.equal(find(r, "budget_note").length, 0);
 });
 
@@ -190,9 +200,10 @@ test("a model that never stops calling tools is stopped by the guard", async () 
   const ok = await r.engine.ask("list everything forever");
   assert.equal(ok, false);
   assert.equal(find(r, "run_end")[0].data.outcome, "guard_tripped");
-  assert.ok(find(r, "guard").length >= 1);
-  assert.ok(r.err.join("\n").length > 0);
-  assert.ok(r.faux.state.callCount < 40);
+  // The guard counts ten calls (eight allowed, one refused softly, one more that trips) and the model is asked ten times, not forty.
+  assert.deepEqual(find(r, "guard").map((g) => g.data.kind), [...Array(10).fill("call"), "tripped"]);
+  assert.equal(r.faux.state.callCount, 10);
+  assert.match(r.err.join("\n"), /Stopped: tool-call limit reached \(8 per question\)/);
 });
 
 test("a model error is reported once and the question ends in error", async () => {
@@ -356,12 +367,14 @@ test("the file list in the first message says which filing each PDF is; the audi
 
 test("Ctrl+C while the covers are being read stops the question before the model is asked; the next question still carries the list", async () => {
   let looks = 0;
-  const hang = createDocStore(ws, undefined, (_b, signal) => (++looks > 1 ? Promise.resolve({ pages: [PAGE] }) : new Promise<ParsedPdf>((_, reject) => signal?.addEventListener("abort", () => reject(new PdfError("aborted", "cancelled"))))));
+  let lookBegun!: () => void;
+  const begun = new Promise<void>((res) => (lookBegun = res)); // resolved by the loader itself: no guess about how long the look takes to start
+  const hang = createDocStore(ws, undefined, (_b, signal) => (++looks > 1 ? Promise.resolve({ pages: [PAGE] }) : new Promise<ParsedPdf>((_, reject) => { lookBegun(); signal?.addEventListener("abort", () => reject(new PdfError("aborted", "cancelled"))); })));
   const r = rig({ docs: hang });
   let asked = 0;
   r.faux.setResponses([() => (asked++, fauxAssistantMessage("ok"))]);
   const q = r.engine.ask("What were net sales?");
-  await new Promise((res) => setTimeout(res, 50));
+  await begun;
   assert.equal(r.engine.stop(), true); // the look is running: Ctrl+C is taken
   await q;
   assert.equal(asked, 0); // the model was never asked
@@ -1101,4 +1114,147 @@ test("the gate: a longer repaired draft that keeps its answer is not replaced by
   assert.equal(find(r, "gate_repair_discarded").length, 0);
   assert.match(r.text(), /Net income was 5,921/); // the repaired draft's content is what the user gets
   assert.equal(find(r, "answer_shown")[0].data.draft, "repaired");
+});
+
+// ---- F4: the retry of an empty reply sends a fixed nudge (a model with no thinking-off switch) -----------------
+
+test("an empty reply after a page read: the retry sends the fixed nudge, the answer is shown, the audit log tells the nudge apart", async () => {
+  const r = rig({ reasoningId: "gemma4:12b" });
+  r.faux.setResponses([
+    fauxAssistantMessage([read], { stopReason: "toolUse" }),
+    fauxAssistantMessage([]), // the empty reply after the tool result
+    () => {
+      const last = (r.engine.agent.state.messages as any[]).at(-1);
+      assert.equal(last.role, "user");
+      assert.equal(last.harness, "repair");
+      assert.match(last.content[0].text, /^Your last reply was empty. Continue: make the tool call again if you need one, or give your answer.$/);
+      return fauxAssistantMessage("Net sales were 32,765 in 2022.");
+    },
+  ]);
+  assert.equal(await r.engine.ask("What were net sales in 2022?"), true);
+  assert.match(r.text(), /Net sales were 32,765/);
+  const rep = find(r, "repair");
+  assert.equal(rep.length, 1);
+  assert.equal(rep[0].data.nudged, true);
+  assert.equal(find(r, "repair_failed").length, 0);
+  assert.ok(find(r, "message").some((m) => m.data.message.role === "user" && m.data.message.harness === "repair"));
+  assert.equal(find(r, "session_start")[0].data.emptyReplyNudge, true);
+  // the nudge belongs to its question: a second question still starts after it
+  r.faux.setResponses([fauxAssistantMessage("Hello again.")]);
+  await r.engine.ask("hi");
+  assert.equal((r.engine.agent.state.messages as any[]).filter((m) => m.role === "user" && m.harness !== "repair").length, 2);
+});
+
+test("the nudge is off with EMPTY_REPLY_NUDGE=off, and never used with a thinking-off switch; a nudged retry that is empty too ends the question as before", async () => {
+  const off = rig({ reasoningId: "gemma4:12b", emptyReplyNudge: false });
+  off.faux.setResponses([fauxAssistantMessage([]), fauxAssistantMessage("Hello there.")]);
+  await off.engine.ask("hi");
+  assert.equal(find(off, "repair")[0].data.nudged, undefined);
+  assert.ok(!(off.engine.agent.state.messages as any[]).some((m) => m.harness === "repair"));
+  assert.equal(find(off, "session_start")[0].data.emptyReplyNudge, false);
+
+  const sw = rig(); // the default profile has a thinking-off switch: that retry is unchanged
+  sw.faux.setResponses([fauxAssistantMessage([]), fauxAssistantMessage("Hello there.")]);
+  await sw.engine.ask("hi");
+  assert.equal(find(sw, "repair")[0].data.nudged, undefined);
+
+  const twice = rig({ reasoningId: "gemma4:12b" });
+  twice.faux.setResponses([fauxAssistantMessage([]), fauxAssistantMessage([]), fauxAssistantMessage("must never be requested")]);
+  await twice.engine.ask("hi");
+  assert.equal(twice.faux.state.callCount, 2);
+  assert.equal(find(twice, "repair_failed").length, 1);
+  assert.ok(!(twice.engine.agent.state.messages as any[]).some((m) => m.harness === "repair")); // the nudge left the conversation
+});
+
+// ---- F2: a calculator call with a number that is not traceable is refused when it is made -------------------------
+
+test("a calculation with an input printed nowhere is refused with one fixed text; the model fixes it and the answer is cited without a repair", async () => {
+  const r = rig({ calcRefuse: true });
+  r.faux.setResponses([
+    fauxAssistantMessage([read], { stopReason: "toolUse" }),
+    calcCall({ a: "32,765", b: "30,000" }, "(a - b) / b", { dp: 1, pct: true }, "c1"), // 30,000 is not on the page
+    calcCall({ a: "32,765", b: "31,009" }, "(a - b) / b", { dp: 1, pct: true }, "c2"),
+    fauxAssistantMessage("Net sales rose 5.7% in 2022."),
+  ]);
+  assert.equal(await r.engine.ask("What was the change in net sales in 2022?"), true);
+  const ends = find(r, "tool_end");
+  assert.deepEqual(ends.map((e) => [e.data.tool, e.data.isError]), [["read_page", false], ["calculate", true], ["calculate", false]]);
+  const refusal = (r.engine.agent.state.messages as any[]).find((m) => m.role === "toolResult" && m.isError && m.toolName === "calculate");
+  assert.match(refusal.content[0].text, /^Not calculated: b = 30,000 is not printed on a page you have read/);
+  assert.match(refusal.content[0].text, /If the page that prints it has not been read yet, read it first/);
+  assert.equal(find(r, "gate_repair").length, 0);
+  assert.match(r.text(), /5\.7%.*\[1\]/);
+  assert.equal(find(r, "session_start")[0].data.calcRefuse, true);
+});
+
+test("a number a search result printed is refused with the page to open; reading the page makes the same call run", async () => {
+  const r = rig({ calcRefuse: true, pages: [PAGE, "Summary\nNet sales were 99,111 in the summary."] });
+  const srch = fauxToolCall("search", { path: "a.pdf", query: "summary net sales" }, { id: "s1" });
+  r.faux.setResponses([
+    fauxAssistantMessage([srch], { stopReason: "toolUse" }),
+    calcCall({ a: "99,111", b: "2" }, "a / b", {}, "c1"),
+    fauxAssistantMessage([fauxToolCall("read_page", { path: "a.pdf", page: 2 }, { id: "t9" })], { stopReason: "toolUse" }),
+    calcCall({ a: "99,111", b: "2" }, "a / b", {}, "c2"),
+    fauxAssistantMessage("Half of net sales was 49,555.5."),
+  ]);
+  await r.engine.ask("What is half of the net sales in the summary?");
+  const refusal = (r.engine.agent.state.messages as any[]).find((m) => m.role === "toolResult" && m.isError && m.toolName === "calculate");
+  assert.match(refusal.content[0].text, /A search result showed it on a.pdf page 2: open that page with read_page first/);
+  assert.deepEqual(find(r, "tool_end").map((e) => [e.data.tool, e.data.isError]).slice(-2), [["read_page", false], ["calculate", false]]);
+});
+
+test("CALC_REFUSE off: the same call runs with its warning, as before", async () => {
+  const r = rig({ calcRefuse: false });
+  r.faux.setResponses([fauxAssistantMessage([read], { stopReason: "toolUse" }), calcCall({ a: "32,765", b: "30,000" }, "(a - b) / b", { dp: 1, pct: true }, "c1"), fauxAssistantMessage("Done.")]);
+  await r.engine.ask("What was the change in net sales in 2022?");
+  assert.deepEqual(find(r, "tool_end").map((e) => e.data.isError), [false, false]);
+  assert.equal(find(r, "session_start")[0].data.calcRefuse, false);
+});
+
+test("a refused calculation is recorded as calc_refused while the call budget is open", async () => {
+  const r = rig({ calcRefuse: true });
+  r.faux.setResponses([fauxAssistantMessage([read], { stopReason: "toolUse" }), calcCall({ a: "32,765", b: "30,000" }, "a - b", {}, "c1"), fauxAssistantMessage("Done.")]);
+  await r.engine.ask("What was the change in net sales in 2022?");
+  assert.equal(find(r, "calc_refused").length, 1);
+  assert.match(find(r, "calc_refused")[0].data.text, /^Not calculated: b = 30,000/);
+  assert.equal(find(r, "tool_end").find((t) => t.data.tool === "calculate")!.data.isError, true);
+});
+
+test("the calculation refusal stops once the call budget is spent: the same unprinted number runs (a refusal would send the model to a read the guard blocks)", async () => {
+  const r = rig({ calcRefuse: true });
+  // eight distinct reads use the whole budget of eight calls; the calculator is the one tool the guard still lets through
+  const reads = Array.from({ length: 8 }, (_, i) => fauxAssistantMessage([fauxToolCall("read_page", { path: "a.pdf", page: 1, find: `word${i}` }, { id: `p${i}` })], { stopReason: "toolUse" }));
+  r.faux.setResponses([...reads, calcCall({ a: "32,765", b: "30,000" }, "a - b", {}, "c1"), fauxAssistantMessage("Done.")]);
+  await r.engine.ask("What was the change in net sales in 2022?");
+  const calc = find(r, "tool_end").filter((t) => t.data.tool === "calculate");
+  assert.equal(calc.length, 1, "the calculation was reached");
+  assert.equal(calc[0].data.isError, false, "and it ran");
+  assert.equal(find(r, "calc_refused").length, 0);
+});
+
+test("F4: a first reply that is empty gets the identical retry (no two user messages in a row); a nudge that is removed leaves an earlier question's nudge alone", async () => {
+  const r = rig({ reasoningId: "gemma4:12b", chat: true });
+  r.faux.setResponses([fauxAssistantMessage([]), fauxAssistantMessage("Hello there.")]);
+  await r.engine.ask("hi");
+  assert.equal((r.engine.agent.state.messages as any[]).filter((m) => m.harness === "repair").length, 0);
+  assert.equal(find(r, "repair")[0].data.nudged, undefined);
+  r.faux.setResponses([fauxAssistantMessage([read], { stopReason: "toolUse" }), fauxAssistantMessage([]), fauxAssistantMessage("Net sales were 32,765 in 2022.")]);
+  await r.engine.ask("What were net sales in 2022?");
+  assert.equal((r.engine.agent.state.messages as any[]).filter((m) => m.harness === "repair").length, 1); // question 2 was rescued by a nudge
+  r.faux.setResponses([fauxAssistantMessage([read], { stopReason: "toolUse" }), fauxAssistantMessage([]), fauxAssistantMessage([])]);
+  await r.engine.ask("And in 2021?");
+  assert.equal((r.engine.agent.state.messages as any[]).filter((m) => m.harness === "repair").length, 1); // question 3's failed nudge left; question 2's stays
+});
+
+test("F5: RATIO_GUIDANCE puts the ratio sentences in the system prompt the model gets and in session_start; off by default", async () => {
+  const on = rig({ ratioGuidance: true });
+  on.faux.setResponses([fauxAssistantMessage("Hello.")]);
+  await on.engine.ask("hi");
+  assert.equal(find(on, "session_start")[0].data.ratioGuidance, true);
+  assert.match(on.engine.agent.state.systemPrompt, /average of the two balances/);
+  const off = rig();
+  off.faux.setResponses([fauxAssistantMessage("Hello.")]);
+  await off.engine.ask("hi");
+  assert.equal(find(off, "session_start")[0].data.ratioGuidance, false);
+  assert.doesNotMatch(off.engine.agent.state.systemPrompt, /average of the two balances/);
 });

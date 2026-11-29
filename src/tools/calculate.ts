@@ -8,6 +8,8 @@ import { PERIOD_DAYS, PERIOD_DAYS_MAX, PERIOD_DAYS_MIN, runProgram, type StepInp
 import { parse, timesHundred } from "../calc/parse.ts";
 import { CalcError, ENGINE, ROUNDING } from "../calc/num.ts";
 import { Ledger, classify, extractNumbers, normalise } from "../provenance.ts";
+import { untraceableNumbers } from "../cite.ts";
+import { oneLine } from "../feedback.ts";
 
 export type CalcShape = "steps" | "expr";
 
@@ -69,7 +71,31 @@ export function calcOf(result: unknown): CalcRecord {
   return { inputs, named, steps };
 }
 
-export function calculateTool(ledger: Ledger, shape: CalcShape = "steps"): AgentTool<any> {
+export interface CalcToolOptions {
+  /** "exact" (CALC_DISPLAY=exact) shows a plain step with 12 significant digits; the default is the readable display (src/calc/num.ts `readableValue`). */
+  display?: "readable" | "exact";
+  /** Refuse a call that uses a number the figure gate would not accept as printed (CALC_REFUSE=off turns it off; the tool alone defaults to off). */
+  refuseUntraced?: boolean | (() => boolean);
+}
+
+/** The one fixed refusal: what was not traceable, what to do, and for a number a search result printed, which page to open. */
+export function refusalText(bad: { name: string; literal: string }[], ledger: Ledger): string {
+  const shown = bad.slice(0, 4).map((b) => `${b.name === "(in the expression)" ? "the number " + oneLine(b.literal, 30) + " written in an expression" : `${b.name} = ${oneLine(b.literal, 30)}`}`);
+  const pages: string[] = [];
+  for (const b of bad) {
+    const tok = extractNumbers(normalise(b.literal))[0];
+    const hit = tok ? ledger.snippetFor(tok) : undefined;
+    if (hit && !pages.includes(`${hit.file} page ${hit.page}`)) pages.push(`${hit.file} page ${hit.page}`);
+  }
+  return (
+    `Not calculated: ${shown.join("; ")}${bad.length > 4 ? `; and ${bad.length - 4} more` : ""} ${bad.length === 1 ? "is" : "are"} not printed on a page you have read, not in the question and not the result of an earlier calculation. ` +
+    `Put each printed number in inputs exactly as printed; a number you worked out yourself (a sum, a difference, a conversion) must be a step computed from printed inputs. ` +
+    (pages.length ? `A search result showed it on ${pages.join(", ")}: open that page with read_page first, then run the calculation again. ` : "If the page that prints it has not been read yet, read it first. ") +
+    `If it is the number of days the period covers, give it as ${PERIOD_DAYS}.`
+  );
+}
+
+export function calculateTool(ledger: Ledger, shape: CalcShape = "steps", options: CalcToolOptions = {}): AgentTool<any> {
   const parameters =
     shape === "steps"
       ? {
@@ -130,10 +156,17 @@ export function calculateTool(ledger: Ledger, shape: CalcShape = "steps"): Agent
       }
       let run;
       try {
-        run = runProgram(params.inputs ?? {}, steps, { periodDays });
+        run = runProgram(params.inputs ?? {}, steps, { periodDays, display: options.display });
       } catch (e) {
         if (e instanceof CalcError) throw new Error(e.message); // the model sees the message and can correct itself
         throw e;
+      }
+
+      // A number that is not printed on a page read, not in the question and not an earlier result is refused now, while the model can fix it.
+      // (A function lets the host stop refusing once the reading budget is spent: the refusal tells the model to read a page, which would be blocked.)
+      if (typeof options.refuseUntraced === "function" ? options.refuseUntraced() : options.refuseUntraced) {
+        const bad = untraceableNumbers(run.inputs, run.steps, ledger);
+        if (bad.length) throw new Error(refusalText(bad, ledger));
       }
 
       // Provenance of the numbers going in (warn-only for now): each input must appear in the source or the user's message.
@@ -174,7 +207,8 @@ export function calculateTool(ledger: Ledger, shape: CalcShape = "steps"): Agent
 
       const lines: string[] = [];
       if (run.inputs.length) lines.push("inputs: " + run.inputs.map((i) => `${i.name} = ${i.value.toFixed()} (from "${i.literal}")`).join("; "));
-      for (const s of run.steps) lines.push(`${s.name} = ${s.shown}   [${s.expr} = ${s.full}]`);
+      // A default-rounded value is shown without its 12-digit twin: the model would quote it and the figure would match nothing.
+      for (const s of run.steps) lines.push(`${s.name} = ${s.shown}   [${s.expr}${s.defaultRounded ? "" : ` = ${s.full}`}]`);
       const used = [...new Set(run.steps.flatMap((s) => s.calls))].map((n) => FUNCTION_MAP.get(n)).filter((f) => f !== undefined);
       if (used.length) lines.push("definitions: " + used.map((f) => `${f.sig} = ${f.definition}`).join("; "));
       if (run.steps.some((s) => s.periodDays !== undefined)) lines.push(`${PERIOD_DAYS} = ${run.steps.find((s) => s.periodDays !== undefined)!.periodDays} (the days the period covers: say so in the answer)`);

@@ -27,8 +27,10 @@ export interface StepResult {
   expr: string;
   value: Num;
   shown: string;
-  full: string; // 12 significant digits, what the model sees besides `shown`
+  full: string; // 12 significant digits (audit and warnings; the tool text shows it unless `defaultRounded`)
   pct: boolean;
+  /** A plain step with no dp whose shown text is the readable default and differs from `full`: the model is shown only `shown`. */
+  defaultRounded: boolean;
   /** Set when rounding to the requested decimals changed the value by more than 1%: the change, in percent. */
   displayLoss?: string;
   calls: string[];
@@ -49,7 +51,9 @@ function checkName(name: string, kind: string): void {
   // A name may equal a function name (a step called `ratio` is natural): the parser tells a call, `ratio(`, from a name.
 }
 
-export function runProgram(inputs: Record<string, string>, steps: StepInput[], opts: { periodDays?: string } = {}): RunResult {
+/** `display: "exact"` shows a plain step with 12 significant digits, as before the readable default (the switch CALC_DISPLAY=exact). */
+export function runProgram(inputs: Record<string, string>, steps: StepInput[], opts: { periodDays?: string; display?: "readable" | "exact" } = {}): RunResult {
+  const readable = opts.display !== "exact";
   const entries = Object.entries(inputs ?? {});
   if (entries.length > RUN_LIMITS.maxInputs) throw new CalcError(`too many inputs (limit ${RUN_LIMITS.maxInputs})`);
   if (!Array.isArray(steps) || steps.length === 0) throw new CalcError("steps must contain at least one step");
@@ -126,7 +130,9 @@ export function runProgram(inputs: Record<string, string>, steps: StepInput[], o
     const value = evalNode(tree, `step ${i + 1} "${s.name}"`);
     env.set(s.name, value);
     const pct = s.pct === true;
-    results.push({ name: s.name, expr: s.expr, value, shown: shownValue(value, s.dp, pct), full: sig12(value), pct, displayLoss: displayLossPercent(value, s.dp, pct), calls: [...callsOf(tree)], literals: literalsOf(tree), ...(periodDays !== undefined && namesOf(tree).includes(PERIOD_DAYS) ? { periodDays } : {}) });
+    const shown = shownValue(value, s.dp, pct, readable);
+    const full = sig12(value);
+    results.push({ name: s.name, expr: s.expr, value, shown, full, pct, defaultRounded: !pct && s.dp === undefined && shown !== full, displayLoss: displayLossPercent(value, s.dp, pct), calls: [...callsOf(tree)], literals: literalsOf(tree), ...(periodDays !== undefined && namesOf(tree).includes(PERIOD_DAYS) ? { periodDays } : {}) });
   }
   return { inputs: inputResults, steps: results };
 }

@@ -17,6 +17,14 @@ export interface Config {
   auditDir: string;
   allowCloudFiles: boolean;
   calcShape: "steps" | "expr";
+  /** CALC_DISPLAY=exact: a plain calculator step with no dp is shown with 12 significant digits, as before the readable default (rollback switch). */
+  calcDisplay: "readable" | "exact";
+  /** RATIO_GUIDANCE=on (default off until measured): two sentences about flow-to-balance ratios are added to the system prompt (src/engine.ts RATIO_PROMPT). */
+  ratioGuidance: boolean;
+  /** CALC_REFUSE=off: a calculator call that uses a number not printed on a page read, not in the question and not an earlier result is run anyway with a warning, as before (rollback switch). */
+  calcRefuse: boolean;
+  /** EMPTY_REPLY_NUDGE=off: the retry of an empty reply repeats the identical context instead of sending the fixed nudge (rollback switch; only for a model with no thinking-off switch). */
+  emptyReplyNudge: boolean;
   /** FILE_LIST_FIRST=off: do not put the file list in the first message (for A/B runs). */
   fileListFirst: boolean;
   /** STATEMENT_TOOL=on: add the get_line_item tool and its prompt sentence. Off by default: the first live run (2026-11-15) showed no net gain. */
@@ -131,6 +139,10 @@ export function loadConfig(overrides: { model?: string } = {}): Config {
     auditDir: env.AUDIT_DIR?.trim() || "audit",
     allowCloudFiles: env.ALLOW_CLOUD_FILES?.trim() === "1",
     calcShape: env.CALC_SHAPE?.trim() === "expr" ? "expr" : "steps",
+    calcDisplay: env.CALC_DISPLAY?.trim().toLowerCase() === "exact" ? "exact" : "readable",
+    ratioGuidance: env.RATIO_GUIDANCE?.trim().toLowerCase() === "on",
+    calcRefuse: env.CALC_REFUSE?.trim().toLowerCase() !== "off",
+    emptyReplyNudge: env.EMPTY_REPLY_NUDGE?.trim().toLowerCase() !== "off",
     fileListFirst: env.FILE_LIST_FIRST?.trim().toLowerCase() !== "off",
     statementTool: env.STATEMENT_TOOL?.trim().toLowerCase() === "on",
     figureFallback: env.FIGURE_FALLBACK?.trim().toLowerCase() === "warn" ? "warn" : "redact",

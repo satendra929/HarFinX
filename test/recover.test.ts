@@ -43,6 +43,9 @@ function harness(script: string[], opts: { canSwitchThinkingOff?: boolean; noAns
           await tick();
         }
         stream.push({ type: "done", reason: "stop", message: asst(content, "stop") } as never);
+      } else if (step === "tool") {
+        const content = [{ type: "toolCall", id: "tool1", name: "calculate", arguments: { a: "1" } }];
+        stream.push({ type: "done", reason: "toolUse", message: asst(content, "toolUse") } as never);
       } else {
         const content = step === "think" ? [{ type: "thinking", thinking: "The answer is 5." }] : step === "empty" ? [] : [{ type: "text", text: step }];
         stream.push({ type: "done", reason: "stop", message: asst(content, "stop") } as never);
@@ -73,7 +76,7 @@ function harness(script: string[], opts: { canSwitchThinkingOff?: boolean; noAns
     return recoverReply(agent, hooks);
   };
   const lastText = () => ((agent.state.messages.at(-1) as any).content ?? []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("");
-  return { agent, log, ask, lastText, halt: () => (halted = true), noThink: () => noThink };
+  return { agent, log, ask, lastText, hooks, halt: () => (halted = true), noThink: () => noThink };
 }
 
 test("a good first reply: no retry, nothing recorded", async () => {
@@ -164,5 +167,68 @@ test("a provider without a thinking switch gets a plain retry, worded as such", 
   await h.ask();
   assert.equal(h.log.requests, 2);
   assert.match(h.log.said[0], /asking again$/);
+  assert.equal(h.lastText(), "The answer is 5.");
+});
+
+// ---- F4: an empty reply is retried with a fixed nudge (a provider with no thinking-off switch) -----------
+
+const NUDGE = "Your last reply was empty. Continue: make the tool call again if you need one, or give your answer.";
+
+test("no thinking switch and a nudge: the retry sends the nudge, tagged as a harness repair; the audit says so", async () => {
+  const h = harness(["tool", "empty", "The answer is 5."], { canSwitchThinkingOff: false });
+  const seen: any[] = [];
+  (h as any).hooks.emptyNudge = NUDGE;
+  (h as any).hooks.record = (type: string, data: any) => void (h.log.events.push(type), seen.push([type, data]));
+  assert.deepEqual(await h.ask(), {});
+  assert.equal(h.log.requests, 3);
+  const users = h.agent.state.messages.filter((m: any) => m.role === "user");
+  assert.equal(users.length, 2); // the question and the nudge
+  assert.equal((users[1] as any).harness, "repair");
+  assert.equal((users[1] as any).content[0].text, NUDGE);
+  assert.deepEqual(h.log.events, ["repair", "message"]);
+  const repair = seen.find(([t]) => t === "repair")![1];
+  assert.equal(repair.nudged, true);
+  assert.equal(repair.text, NUDGE);
+  assert.equal(h.lastText(), "The answer is 5.");
+  assert.equal(h.agent.state.messages.filter((m: any) => m.role === "assistant").length, 2); // the tool call and the answer: the empty reply is gone
+});
+
+test("the nudge is used for a reasoning-only reply too, never with a thinking switch, never for a runaway, never without the hook", async () => {
+  const think = harness(["tool", "think", "ok"], { canSwitchThinkingOff: false });
+  (think as any).hooks.emptyNudge = NUDGE;
+  await think.ask();
+  assert.equal(think.agent.state.messages.filter((m: any) => m.harness === "repair").length, 1);
+
+  const switched = harness(["empty", "ok"], { canSwitchThinkingOff: true });
+  (switched as any).hooks.emptyNudge = NUDGE;
+  await switched.ask();
+  assert.equal(switched.agent.state.messages.filter((m: any) => m.harness === "repair").length, 0);
+  assert.deepEqual(switched.log.noThinkAtRequest, [false, true]); // the thinking-off retry is unchanged
+
+  const looped = harness(["loop", "ok"], { canSwitchThinkingOff: false });
+  (looped as any).hooks.emptyNudge = NUDGE;
+  await looped.ask();
+  assert.equal(looped.agent.state.messages.filter((m: any) => m.harness === "repair").length, 0);
+
+  const plain = harness(["tool", "empty", "ok"], { canSwitchThinkingOff: false });
+  await plain.ask();
+  assert.equal(plain.agent.state.messages.filter((m: any) => m.harness === "repair").length, 0); // no hook: the identical retry as before
+});
+
+test("a nudged retry that is empty again: one retry only, and the nudge leaves the conversation", async () => {
+  const h = harness(["tool", "empty", "empty", "must never be requested"], { canSwitchThinkingOff: false });
+  (h as any).hooks.emptyNudge = NUDGE;
+  await h.ask();
+  assert.equal(h.log.requests, 3);
+  assert.deepEqual(h.log.events, ["repair", "message", "repair_failed"]);
+  assert.equal(h.agent.state.messages.filter((m: any) => m.harness === "repair").length, 0);
+  assert.match(h.log.said.at(-1)!, /returned no answer/);
+});
+
+test("a first reply that is empty (no tool result before it) is retried without the nudge: no two user messages in a row", async () => {
+  const h = harness(["empty", "The answer is 5."], { canSwitchThinkingOff: false });
+  (h as any).hooks.emptyNudge = NUDGE;
+  await h.ask();
+  assert.equal(h.agent.state.messages.filter((m: any) => m.harness === "repair").length, 0);
   assert.equal(h.lastText(), "The answer is 5.");
 });

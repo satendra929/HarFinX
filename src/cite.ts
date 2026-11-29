@@ -7,6 +7,7 @@
 // row, the period and the definition are still the reader's to check.
 import { extractNumbers, isNonFigure, normalise, type CalcRec, type Ledger, type NumToken } from "./provenance.ts";
 import { PERIOD_DAYS } from "./calc/evaluate.ts";
+import { D } from "./calc/num.ts";
 import { FUNCTION_MAP } from "./calc/functions.ts";
 import { namesOf, parse, printNode, substitute, timesHundred, type Node } from "./calc/parse.ts";
 import { buildSources, CLOSING_LINE, DEFAULT_SOURCE_LIMITS, formatEntryLines, looksLikeName, placeKey, placesOf, sourcesForAudit, type FormatOptions, type Located, type SourcesResult } from "./sources.ts";
@@ -28,7 +29,7 @@ export interface Operand {
 export type Cited =
   | { kind: "exempt" }
   | { kind: "question" }
-  | { kind: "quote"; recs: Located[]; keys: string[] }
+  | { kind: "quote"; recs: Located[]; keys: string[]; /** The figure also equalled a calculation's shown text that could not be traced; why (audit only). */ afterFailedStep?: string }
   | { kind: "calc"; step: CalcRec; operands: Operand[]; keys: string[] }
   | { kind: "uncited"; reason: string };
 
@@ -38,10 +39,14 @@ const MAX_DEPTH = 3;
 
 // ---- which step produced a figure --------------------------------------------------------------------
 
-/** A figure equals a step's shown text: same digits, same decimals, a percent only for a percent (or an expression that multiplies by 100). */
+/**
+ * A figure equals a step's shown text: same digits, a percent only for a percent (or an expression that multiplies by 100),
+ * and no more decimals than the shown text has. Fewer decimals are the same value only when the shown text's extra decimals
+ * are zeros ("98,310" for a shown "98310.00": `canon` has no trailing fraction zeros), never a rounding of it.
+ */
 function shownEquals(t: NumToken, step: CalcRec): boolean {
   const s = extractNumbers(normalise(step.shown))[0];
-  if (!s || t.canon !== s.canon || t.decimals !== s.decimals) return false;
+  if (!s || t.canon !== s.canon || t.decimals > s.decimals) return false;
   if (t.percent === s.percent) return true;
   if (!t.percent || s.percent) return false; // a plain number is never a percent figure's twin ("11.3" for "11.3%")
   try {
@@ -51,9 +56,13 @@ function shownEquals(t: NumToken, step: CalcRec): boolean {
   }
 }
 
-/** The step a figure of the answer quotes: the last whose shown text equals it. */
-export function stepFor(t: NumToken, ledger: Ledger): CalcRec | undefined {
-  const found = ledger.calcRecs.filter((c) => shownEquals(t, c));
+/**
+ * The step a figure of the answer quotes: the last whose shown text equals it. By default only a calculation of the question
+ * being answered counts; `"earlier"` looks at the calculations of the earlier questions of the chat only. A short shown value
+ * can equal digits that are printed on a page, and an old calculation must not take such a figure over.
+ */
+export function stepFor(t: NumToken, ledger: Ledger, scope: "current" | "earlier" = "current"): CalcRec | undefined {
+  const found = ledger.calcRecs.filter((c) => (c.q === ledger.question) === (scope === "current") && shownEquals(t, c));
   return found[found.length - 1];
 }
 
@@ -143,7 +152,10 @@ function resolveNumber(name: string, literal: string, step: CalcRec, ledger: Led
     return { operand: { name, literal, how: "page", rec }, keys: [placeKey(rec.where)] };
   }
   if (recs.some((r) => r.origin === "U")) return { operand: { name, literal, how: "question" }, keys: [] };
-  const earlier = ledger.calcRecs.find((c) => c !== step && shownEquals(t, c));
+  // The latest matching step recorded before this one; the current question's steps first, then the chat's earlier ones.
+  const at = ledger.calcRecs.indexOf(step);
+  const prior = ledger.calcRecs.filter((c, i) => c !== step && (at < 0 || i < at) && shownEquals(t, c));
+  const earlier = [...prior].reverse().find((c) => c.q === ledger.question) ?? prior[prior.length - 1];
   if (earlier && depth < MAX_DEPTH) {
     const inner = resolveStep(earlier, ledger, depth + 1, ctx);
     if (inner.ok) return { operand: { name, literal, how: "calc", step: earlier }, keys: [calcKey(earlier), ...inner.keys] };
@@ -214,6 +226,43 @@ export function resolveStep(step: CalcRec, ledger: Ledger, depth = 0, ctx: CiteC
   return failures.length ? { ok: false, reason: failures[0] } : { ok: true, operands, keys: [...new Set(keys)] };
 }
 
+/** A number a calculator call uses that cannot be traced (see `untraceableNumbers`). */
+export interface UntracedNumber {
+  /** The input's name, or "(in the expression)". */
+  name: string;
+  literal: string;
+  reason: string;
+}
+
+/**
+ * The numbers of a calculator call that the figure gate would not accept as printed: the inputs the steps use and the numbers written in
+ * the expressions, each looked at with the gate's own test (`resolveNumber`) against the ledger as it stands. Called before the
+ * calculation is shown to the model, so an invented or mentally computed number is refused while the model can still fix it.
+ */
+export function untraceableNumbers(inputs: readonly { name: string; literal: string }[], steps: readonly { name: string; expr: string; literals: readonly string[] }[], ledger: Ledger, ctx: CiteContext = {}): UntracedNumber[] {
+  const out: UntracedNumber[] = [];
+  const seen = new Set<string>();
+  const used = new Set<string>();
+  for (const s of steps) {
+    try {
+      for (const n of namesOf(parse(s.expr))) used.add(n);
+    } catch {
+      /* the evaluator has already accepted it */
+    }
+  }
+  const look = (name: string, literal: string, stepName: string): void => {
+    const key = `${name}|${literal}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const fake: CalcRec = { name: stepName, full: new D(0), shown: "", pct: false };
+    const r = resolveNumber(name, literal, fake, ledger, 0, ctx);
+    if (typeof r === "string") out.push({ name, literal, reason: r });
+  };
+  for (const i of inputs) if (used.has(i.name)) look(i.name, i.literal, steps[0]?.name ?? "");
+  for (const s of steps) for (const lit of s.literals) look("(in the expression)", lit, s.name);
+  return out;
+}
+
 // ---- the decision for one figure ---------------------------------------------------------------------
 
 /** Years, list numbers, constants and names are not figures; a percent is never cited to a source number printed with a currency sign. */
@@ -237,16 +286,31 @@ function dayWordFollows(t: NumToken, sentence: string | undefined): boolean {
 export function citeFigure(t: NumToken, ledger: Ledger, ctx: CiteContext = {}): Cited {
   if (isNonFigure(t) || looksLikeName(t)) return { kind: "exempt" };
   // A figure equal to a calculation's shown value is that calculation, even when the same digits sit on a page row.
+  // Only a calculation of this question counts here. When it cannot be traced (an input was not printed) and the same digits
+  // are printed on a page read, the figure is that quote: the calculation does not hide a printed number.
   const step = stepFor(t, ledger);
+  let stepFailed: string | undefined;
   if (step) {
     const r = resolveStep(step, ledger, 0, ctx);
-    if (!r.ok) return { kind: "uncited", reason: r.reason };
-    return { kind: "calc", step, operands: r.operands, keys: [calcKey(step), ...r.keys] };
+    if (r.ok) return { kind: "calc", step, operands: r.operands, keys: [calcKey(step), ...r.keys] };
+    stepFailed = r.reason;
   }
   const q = quoteRecs(t, ledger, ctx);
-  if (q && "conflict" in q) return { kind: "uncited", reason: "the page prints it in another unit than the scale word written" };
-  if (q) return { kind: "quote", recs: q.recs, keys: q.keys };
+  if (q && "conflict" in q) return { kind: "uncited", reason: stepFailed ?? "the page prints it in another unit than the scale word written" };
+  // After a failed step the page row must be about the same thing: a label that shares a word with the sentence or the question.
+  // Short shown values ("25", "0.05") equal digits printed anywhere; those must not hide an invented input from the repair.
+  if (q && stepFailed !== undefined && !q.recs.some((r) => [ctx.sentence, ctx.question].some((h) => h && rowScore(r, h) > 0))) return { kind: "uncited", reason: stepFailed };
+  if (q) return { kind: "quote", recs: q.recs, keys: q.keys, ...(stepFailed !== undefined ? { afterFailedStep: stepFailed } : {}) };
+  // A current-question step that failed with no page row behind it: nothing else counts (an earlier question's step does not rescue it).
+  if (stepFailed !== undefined) return { kind: "uncited", reason: stepFailed };
   if (ledger.findAll(t).some((r) => r.origin === "U")) return { kind: "question" };
+  // A calculation of an earlier question of the chat: only when nothing printed or asked says the same.
+  const old = stepFor(t, ledger, "earlier");
+  if (old) {
+    const r = resolveStep(old, ledger, 0, ctx);
+    if (!r.ok) return { kind: "uncited", reason: r.reason };
+    return { kind: "calc", step: old, operands: r.operands, keys: [calcKey(old), ...r.keys] };
+  }
   // The days the period covers, as the answer states them ("182 days", "a 91-day quarter"), are cited to the calculation of this question
   // that used them (its entry shows them as an assumption). Without the word "day" after the number nothing is cited: "91 stores" is not it.
   const day = dayWordFollows(t, ctx.sentence) ? ledger.paramStepFor(t) : undefined;
@@ -420,6 +484,7 @@ export function citationsForAudit(decisions: readonly Decision[], limit = 60): R
     marks: d.numbers,
     ...(d.cited.kind === "calc" ? { step: d.cited.step.name, call: d.cited.step.meta?.call, operands: d.cited.operands.map((o) => ({ name: o.name, literal: o.literal, how: o.how, ...(o.rec ? { file: o.rec.where.file, page: o.rec.where.page } : {}) })) } : {}),
     ...(d.cited.kind === "uncited" ? { reason: d.cited.reason } : {}),
+    ...(d.cited.kind === "quote" && d.cited.afterFailedStep ? { afterFailedStep: d.cited.afterFailedStep } : {}),
     ...(d.note ? { note: d.note } : {}),
   }));
 }

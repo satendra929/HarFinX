@@ -53,13 +53,25 @@ export function sig12(x: Num): string {
 }
 
 /**
- * What the answer should quote. dp given: fixed decimals (half away from zero). No dp: 12 significant digits for
- * plain numbers, one decimal for percentages.
+ * The default display of a plain number (no dp, no percent): a value with at most two decimals is shown exactly; any other
+ * is shown with two decimals when it is 1 or more in size and with four significant digits when it is smaller. The rounding
+ * moves a value by at most 0.5% (never reaching DISPLAY_LOSS_LIMIT), and the text is short enough to copy without rounding it again.
  */
-export function shownValue(x: Num, dp: number | undefined, pct: boolean): string {
+export function readableValue(x: Num): string {
+  const exact = sig12(x);
+  if ((exact.split(".")[1]?.length ?? 0) <= 2) return exact;
+  if (x.abs().gte(1)) return noNegZero(roundHalfAway(x, 2)).toFixed(2);
+  return noNegZero(x.toSignificantDigits(4)).toFixed();
+}
+
+/**
+ * What the answer should quote. dp given: fixed decimals (half away from zero). No dp: the readable default for plain
+ * numbers (`readableValue`; 12 significant digits when `readable` is false), one decimal for percentages.
+ */
+export function shownValue(x: Num, dp: number | undefined, pct: boolean, readable = true): string {
   const v = pct ? x.times(100) : x;
   const places = dp ?? (pct ? 1 : undefined);
-  const text = places === undefined ? sig12(v) : noNegZero(roundHalfAway(v, places)).toFixed(places);
+  const text = places === undefined ? (readable ? readableValue(v) : sig12(v)) : noNegZero(roundHalfAway(v, places)).toFixed(places);
   return pct ? `${text}%` : text;
 }
 

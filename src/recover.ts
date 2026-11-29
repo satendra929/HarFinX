@@ -5,7 +5,7 @@
 // The retry runs with thinking off where the provider has a switch for it, to the end of the question.
 // Kept apart from the CLI so the whole flow can be tested with a scripted model.
 import type { Agent } from "@earendil-works/pi-agent-core";
-import { answerlessReply, lastReasoning, retryWithoutThinking } from "./repair.ts";
+import { answerlessReply, emptyReplyNudge, lastReasoning, retryWithoutThinking } from "./repair.ts";
 
 export interface RecoverHooks {
   /** The reason the runaway guard fired since the last call (and clears it), or undefined. */
@@ -22,6 +22,11 @@ export interface RecoverHooks {
   showReasoning(text: string): void;
   /** What to suggest when, after the retry, there is still no answer (it may depend on how much the model had tried). */
   noAnswerHint?(): string;
+  /**
+   * Set (EMPTY_REPLY_NUDGE): the retry of a reply with no answer text sends this message instead of repeating the identical
+   * context, but only when the provider has no thinking-off switch (that switch already changes the retry). Not used for a runaway reply.
+   */
+  emptyNudge?: string;
 }
 
 /** Runs the recovery flow after `agent.prompt()`. Returns the reason when the question ended in a loop. */
@@ -41,9 +46,17 @@ export async function recoverReply(agent: Agent, h: RecoverHooks): Promise<{ stu
     if (first) {
       retried = true;
       const reasoningSeen = lastReasoning(agent.state.messages); // kept: the retry may come back with nothing at all
-      h.record("repair", { kind: first, reason: first === "reasoning_only" ? "reply had reasoning but no answer text" : "reply was empty", action: `discard it and retry once (${mode})` });
+      // Not after a user message (the dropped reply was the first of the question): two user messages in a row would be new.
+      const nudge = !h.canSwitchThinkingOff && h.emptyNudge && (agent.state.messages.at(-2) as { role?: string } | undefined)?.role !== "user" ? emptyReplyNudge(h.emptyNudge) : undefined;
+      h.record("repair", { kind: first, reason: first === "reasoning_only" ? "reply had reasoning but no answer text" : "reply was empty", action: `discard it and retry once (${nudge ? "with a fixed message" : mode})`, ...(nudge ? { nudged: true, text: h.emptyNudge } : {}) });
       h.say(`[repair] the model ${first === "reasoning_only" ? "gave reasoning but no answer" : "returned an empty reply"}; ${how}`);
-      await retryWithoutThinking(agent, h.setNoThink);
+      if (nudge) h.record("message", { message: nudge });
+      await retryWithoutThinking(agent, h.setNoThink, nudge);
+      // A retry that fails too leaves no trace of the nudge in the conversation (the dropped reply stays dropped, as without a nudge).
+      if (nudge && answerlessReply(agent.state.messages)) {
+        const at = agent.state.messages.map((m: any) => m.role === "user" && m.harness === "repair" && m.content?.[0]?.text === nudge.content[0].text).lastIndexOf(true);
+        if (at >= 0) agent.state.messages = agent.state.messages.filter((_, i) => i !== at); // this nudge only: an earlier question's stays
+      }
       return finish(reasoningSeen);
     }
   }

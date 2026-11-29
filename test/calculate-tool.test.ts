@@ -319,3 +319,87 @@ test("calcOf carries period_days; an older record without it still reads", async
   assert.equal(calcOf(r).steps[0].periodDays, "91.25");
   assert.equal(calcOf({ details: { inputs: [], steps: [{ name: "a", expr: "1 + 1", value: "2", shown: "2" }] } }).steps[0].periodDays, undefined);
 });
+
+// ---- F1: the readable default display in the tool text ----------------------------------------------
+
+test("a plain step without dp is shown readable and without its 12-digit twin; CALC_DISPLAY=exact keeps the old text", async () => {
+  const src = withSource("Sales 100 Units 7 Margin 25");
+  const call = { inputs: { s: "100", u: "7" }, steps: [{ name: "per_unit", expr: "s / u" }, { name: "quarter", expr: "s / 4" }, { name: "fine", expr: "s / u", dp: 3 }] };
+  const r = await run(calculateTool(src), call);
+  const text = r.content[0].text;
+  assert.match(text, /per_unit = 14\.29 {3}\[s \/ u\]/);
+  assert.doesNotMatch(text.split("\n").find((l) => l.startsWith("per_unit"))!, /14\.2857/);
+  assert.match(text, /quarter = 25 {3}\[s \/ 4 = 25\]/); // exact already: nothing is hidden
+  assert.match(text, /fine = 14\.286 {3}\[s \/ u = 14\.2857142857\]/); // dp given: unchanged
+  assert.equal(r.details.steps[0].shown, "14.29");
+  assert.match(r.details.steps[0].value, /^14\.285714285714285714/); // the exact value is kept for the audit log
+  assert.doesNotMatch(text, /WARNING/);
+  const old = await run(calculateTool(src, "steps", { display: "exact" }), call);
+  assert.match(old.content[0].text, /per_unit = 14\.2857142857 {3}\[s \/ u = 14\.2857142857\]/);
+});
+
+test("a negative default-rounded step is shown readable, its text holds no 12-digit twin and its record keeps the exact value", async () => {
+  const r = await run(calculateTool(withSource("Loss 100 Units 7")), { inputs: { s: "(100)", u: "7" }, steps: [{ name: "per_unit", expr: "s / u" }] });
+  assert.match(r.content[0].text, /per_unit = -14\.29 {3}\[s \/ u\]/);
+  assert.doesNotMatch(r.content[0].text, /14\.2857/);
+  assert.match(r.details.steps[0].value, /^-14\.2857142857/);
+});
+
+// ---- F2: a number that is not printed on a page read is refused when the call is made --------------------
+
+function readLedger(question = "What is 12% of the cash?"): Ledger {
+  const l = new Ledger();
+  l.addUser(question);
+  const lines = ["Balance sheet", "(in millions)", "As of December 31  |  2022  |  2021", "Cash  |  4,200  |  3,100", "Debt  |  1,500  |  1,200"];
+  l.addSource("a.pdf p.3", lines.join("\n"), { file: "a.pdf", page: 3, pageLines: lines, lineOffset: 0 });
+  return l;
+}
+const strict = (l: Ledger) => calculateTool(l, "steps", { refuseUntraced: true });
+
+test("refusal: printed inputs, the question's numbers, constants and earlier results run; an unprinted input or expression number does not", async () => {
+  const l = readLedger();
+  const ok = await run(strict(l), { inputs: { cash: "4,200", debt: "1,500" }, steps: [{ name: "net", expr: "cash - debt" }, { name: "pct", expr: "net / cash * 100" }] });
+  assert.match(ok.content[0].text, /net = 2700/);
+  assert.doesNotMatch(ok.content[0].text, /Not calculated/);
+  await assert.rejects(run(strict(l), { inputs: { cash: "4,200", extra: "2,700" }, steps: [{ name: "x", expr: "cash - extra" }] }), /Not calculated: extra = 2,700 is not printed on a page you have read/);
+  await assert.rejects(run(strict(l), { inputs: { cash: "4,200" }, steps: [{ name: "x", expr: "cash * 0.41" }] }), /the number 0\.41 written in an expression/);
+  const q = await run(strict(l), { inputs: { cash: "4,200", rate: "12%" }, steps: [{ name: "x", expr: "cash * rate" }] }); // 12% is in the question
+  assert.match(q.content[0].text, /x = 504/);
+});
+
+test("refusal: an input the steps do not use is not looked at; an earlier step's shown value is a traced input; days go through period_days", async () => {
+  const l = readLedger();
+  const unused = await run(strict(l), { inputs: { cash: "4,200", junk: "99,999" }, steps: [{ name: "x", expr: "cash + 1" }] });
+  assert.match(unused.content[0].text, /x = 4201/);
+  const first = await run(strict(l), { inputs: { cash: "4,200", debt: "1,500" }, steps: [{ name: "ratio", expr: "cash / debt" }] });
+  for (const s of calcOf(first).steps) l.addCalc(s.name, s.value, s.shown, s.pct, { call: 1, expr: s.expr, inputs: [{ name: "cash", literal: "4,200" }, { name: "debt", literal: "1,500" }], literals: s.literals, calls: s.calls });
+  const next = await run(strict(l), { inputs: { r: "2.8" }, steps: [{ name: "double", expr: "r * 2" }] }); // 2.8 is the shown value of the earlier step
+  assert.match(next.content[0].text, /double = 5\.6/);
+  await assert.rejects(run(strict(l), { inputs: { cash: "4,200", days: "182" }, steps: [{ name: "x", expr: "cash / days" }] }), /If it is the number of days the period covers, give it as period_days/);
+  const withDays = await run(strict(l), { inputs: { cash: "4,200" }, period_days: 182, steps: [{ name: "x", expr: "cash / period_days" }] });
+  assert.match(withDays.content[0].text, /x = 23\.08/);
+});
+
+test("refusal: a number a search result printed is named with its page; it still does not count as read", async () => {
+  const l = readLedger();
+  l.addSnippets("a.pdf", "[search \"x\" in a.pdf (9 pages)]\npage 7: Summary\n  Total borrowings were 8,888 at year end.\n[read a page with read_page(path, page)]");
+  await assert.rejects(run(strict(l), { inputs: { d: "8,888", cash: "4,200" }, steps: [{ name: "x", expr: "d / cash" }] }), /A search result showed it on a\.pdf page 7: open that page with read_page first/);
+  // a new question forgets the pointer (the number is still refused, without a page to name)
+  l.addUser("another question");
+  await assert.rejects(run(strict(l), { inputs: { d: "8,888", cash: "4,200" }, steps: [{ name: "x", expr: "d / cash" }] }), /If the page that prints it has not been read yet, read it first/);
+});
+
+test("without the option the tool only warns, as before", async () => {
+  const r = await run(calculateTool(readLedger()), { inputs: { extra: "2,700" }, steps: [{ name: "x", expr: "extra + 1" }] });
+  assert.match(r.content[0].text, /WARNING: input "extra"/);
+});
+
+test("refusal wording: several numbers are listed with 'are', at most four, then a count of the rest", async () => {
+  const l = readLedger();
+  const inputs = { a: "11,111", b: "22,222", c: "33,333", d: "44,444", e: "55,555" };
+  await assert.rejects(run(strict(l), { inputs, steps: [{ name: "x", expr: "a + b + c + d + e" }] }), (err: Error) => {
+    assert.match(err.message, /^Not calculated: a = 11,111; b = 22,222; c = 33,333; d = 44,444; and 1 more are not printed on a page you have read/);
+    return true;
+  });
+  await assert.rejects(run(strict(l), { inputs: { a: "11,111" }, steps: [{ name: "x", expr: "a + 1" }] }), /^Error: Not calculated: a = 11,111 is not printed/); // one number: "is"
+});

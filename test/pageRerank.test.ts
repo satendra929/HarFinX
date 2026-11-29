@@ -13,7 +13,7 @@ import { createPageScorer } from "../src/pageScorer.ts";
 import { searchTool } from "../src/tools/search.ts";
 import { createEngine } from "../src/engine.ts";
 import { reasoningProfile } from "../src/reasoning.ts";
-import { loadConfig } from "../src/config.ts";
+import { parseContextConfig } from "../src/contextSettings.ts";
 
 // ---- pure helpers
 
@@ -289,7 +289,7 @@ function engineRig(pageRerank?: PageScoring) {
     audit: { write: (type, data) => void audit.push({ type, data: (data ?? {}) as Record<string, any> }) },
     filesEnabled: true,
     calcShape: "expr",
-    context: loadConfig({}).context,
+    context: parseContextConfig({}), // not loadConfig(): that would read a local .env
     docs: store(),
     chat: false,
     links: false,
