@@ -1,0 +1,425 @@
+{
+  "version": 1,
+  "formulas": [
+    {
+      "name": "ratio",
+      "category": "growth",
+      "params": ["a","b"],
+      "expr": "a / b",
+      "definition": "a / b, as a fraction (use pct for display as a percent); b must not be zero",
+      "active": true,
+      "vectors": [
+        {"args":["1","8"],"expect":"0.125"},
+        {"args":["10","4"],"expect":"2.5"},
+        {"args":["1","3"],"expect":"0.333333333333"}
+      ]
+    },
+    {
+      "name": "pct_change",
+      "category": "growth",
+      "params": ["old","new"],
+      "expr": "(new - old) / abs(old)",
+      "definition": "(new - old) / |old|, as a fraction; old must not be zero",
+      "active": true,
+      "vectors": [
+        {"args":["100","120"],"expect":"0.2"},
+        {"args":["120","100"],"expect":"-0.166666666667"},
+        {"args":["-100","-50"],"expect":"0.5"}
+      ]
+    },
+    {
+      "name": "cagr",
+      "category": "growth",
+      "params": ["begin","end","years"],
+      "expr": "pow(end / begin, 1 / years) - 1",
+      "positive": ["begin","end","years"],
+      "definition": "(end / begin) ^ (1 / years) - 1, as a fraction; years = the years between begin and end (2019 to 2023 is 4); begin and end must be positive, years > 0",
+      "active": true,
+      "vectors": [
+        {"args":["100","121","2"],"expect":"0.1"},
+        {"args":["1000","2000","10"],"expect":"0.0717734625363"}
+      ]
+    },
+    {
+      "name": "gross_margin",
+      "category": "profit",
+      "params": ["gross_profit","revenue"],
+      "expr": "gross_profit / revenue",
+      "positive": ["revenue"],
+      "definition": "gross_profit / revenue, as a fraction (use pct for display as a percent); revenue must be greater than zero",
+      "active": true,
+      "vectors": [
+        {"args":["30","100"],"expect":"0.3"},
+        {"args":["-5","50"],"expect":"-0.1"},
+        {"args":["1","3"],"expect":"0.333333333333"}
+      ]
+    },
+    {
+      "name": "operating_margin",
+      "category": "profit",
+      "params": ["operating_income","revenue"],
+      "expr": "operating_income / revenue",
+      "positive": ["revenue"],
+      "definition": "operating_income / revenue, as a fraction (use pct for display as a percent); revenue must be greater than zero",
+      "active": true,
+      "vectors": [
+        {"args":["25","200"],"expect":"0.125"},
+        {"args":["-10","80"],"expect":"-0.125"},
+        {"args":["1","3"],"expect":"0.333333333333"}
+      ]
+    },
+    {
+      "name": "net_margin",
+      "category": "profit",
+      "params": ["net_income","revenue"],
+      "expr": "net_income / revenue",
+      "positive": ["revenue"],
+      "definition": "net_income / revenue, as a fraction (use pct for display as a percent); revenue must be greater than zero",
+      "active": true,
+      "vectors": [
+        {"args":["15","60"],"expect":"0.25"},
+        {"args":["-3","12"],"expect":"-0.25"},
+        {"args":["2","3"],"expect":"0.666666666667"}
+      ]
+    },
+    {
+      "name": "current_ratio",
+      "category": "liquidity",
+      "params": ["current_assets","current_liabilities"],
+      "expr": "current_assets / current_liabilities",
+      "positive": ["current_liabilities"],
+      "definition": "current_assets / current_liabilities, as a ratio (1.5 means 1.5 to 1); current_liabilities must be greater than zero",
+      "active": true,
+      "vectors": [
+        {"args":["150","100"],"expect":"1.5"},
+        {"args":["80","100"],"expect":"0.8"},
+        {"args":["1","3"],"expect":"0.333333333333"}
+      ]
+    },
+    {
+      "name": "working_capital",
+      "category": "liquidity",
+      "params": ["current_assets","current_liabilities"],
+      "expr": "current_assets - current_liabilities",
+      "definition": "current_assets - current_liabilities, in the units of the inputs",
+      "active": true,
+      "vectors": [
+        {"args":["150","100"],"expect":"50"},
+        {"args":["80","100"],"expect":"-20"},
+        {"args":["0.5","0.25"],"expect":"0.25"}
+      ]
+    },
+    {
+      "name": "effective_tax_rate",
+      "category": "profit",
+      "params": ["income_tax_expense","pretax_income"],
+      "expr": "income_tax_expense / pretax_income",
+      "positive": ["pretax_income"],
+      "definition": "income_tax_expense / pretax_income, as a fraction (use pct for display as a percent); pretax_income must be greater than zero",
+      "active": true,
+      "vectors": [
+        {"args":["1204","5146"],"expect":"0.233968130587"},
+        {"args":["-50","200"],"expect":"-0.25"},
+        {"args":["21","100"],"expect":"0.21"}
+      ]
+    },
+    {
+      "name": "free_cash_flow",
+      "category": "profit",
+      "params": ["operating_cash_flow","capital_expenditures"],
+      "expr": "operating_cash_flow - abs(capital_expenditures)",
+      "definition": "operating_cash_flow - |capital_expenditures|, in the units of the inputs; capital expenditures as printed, with or without brackets",
+      "active": true,
+      "vectors": [
+        {"args":["38747","-11323"],"expect":"27424"},
+        {"args":["38747","11323"],"expect":"27424"},
+        {"args":["-500","200"],"expect":"-700"}
+      ]
+    },
+    {
+      "name": "ebitda_from_operating_income",
+      "category": "profit",
+      "params": ["operating_income","depreciation_amortization"],
+      "expr": "operating_income + abs(depreciation_amortization)",
+      "definition": "operating_income + |depreciation_amortization|, in the units of the inputs",
+      "active": true,
+      "vectors": [
+        {"args":["1306","412"],"expect":"1718"},
+        {"args":["-100","250"],"expect":"150"},
+        {"args":["1306","-412"],"expect":"1718"}
+      ]
+    },
+    {
+      "name": "quick_ratio",
+      "category": "liquidity",
+      "params": ["cash_and_equivalents","short_term_investments","receivables","current_liabilities"],
+      "expr": "(cash_and_equivalents + short_term_investments + receivables) / current_liabilities",
+      "positive": ["current_liabilities"],
+      "definition": "(cash_and_equivalents + short_term_investments + receivables) / current_liabilities, as a ratio; give 0 for a line the balance sheet does not have; current_liabilities must be greater than zero",
+      "active": true,
+      "vectors": [
+        {"args":["500","200","300","800"],"expect":"1.25"},
+        {"args":["100","0","50","300"],"expect":"0.5"},
+        {"args":["1","1","1","7"],"expect":"0.428571428571"}
+      ]
+    },
+    {
+      "name": "quick_ratio_ex_inventory",
+      "category": "liquidity",
+      "params": ["current_assets","inventory","current_liabilities"],
+      "expr": "(current_assets - inventory) / current_liabilities",
+      "positive": ["current_liabilities"],
+      "definition": "(current_assets - inventory) / current_liabilities, as a ratio; current_liabilities must be greater than zero",
+      "active": true,
+      "vectors": [
+        {"args":["1500","400","1000"],"expect":"1.1"},
+        {"args":["900","0","1200"],"expect":"0.75"},
+        {"args":["10","3","3"],"expect":"2.33333333333"}
+      ]
+    },
+    {
+      "name": "net_debt",
+      "category": "leverage",
+      "params": ["total_debt","cash_and_equivalents"],
+      "expr": "total_debt - cash_and_equivalents",
+      "definition": "total_debt - cash_and_equivalents, in the units of the inputs (negative means net cash)",
+      "active": true,
+      "vectors": [
+        {"args":["5000","1200"],"expect":"3800"},
+        {"args":["300","900"],"expect":"-600"},
+        {"args":["0.5","0.25"],"expect":"0.25"}
+      ]
+    },
+    {
+      "name": "debt_to_equity",
+      "category": "leverage",
+      "params": ["total_debt","total_equity"],
+      "expr": "total_debt / total_equity",
+      "positive": ["total_equity"],
+      "definition": "total_debt / total_equity, as a ratio (debt, not total liabilities); total_equity must be greater than zero",
+      "active": true,
+      "vectors": [
+        {"args":["5000","4000"],"expect":"1.25"},
+        {"args":["300","1200"],"expect":"0.25"},
+        {"args":["1","3"],"expect":"0.333333333333"}
+      ]
+    },
+    {
+      "name": "debt_to_ebitda",
+      "category": "leverage",
+      "params": ["total_debt","ebitda"],
+      "expr": "total_debt / ebitda",
+      "positive": ["ebitda"],
+      "definition": "total_debt / ebitda, as a multiple; ebitda must be greater than zero",
+      "active": true,
+      "vectors": [
+        {"args":["5000","2000"],"expect":"2.5"},
+        {"args":["300","1200"],"expect":"0.25"},
+        {"args":["2","3"],"expect":"0.666666666667"}
+      ]
+    },
+    {
+      "name": "interest_coverage_ebit",
+      "category": "leverage",
+      "params": ["ebit","interest_expense"],
+      "expr": "ebit / abs(interest_expense)",
+      "definition": "ebit / |interest_expense|, as a multiple (times interest earned); interest_expense must not be zero",
+      "active": true,
+      "vectors": [
+        {"args":["1306","-207"],"expect":"6.30917874396"},
+        {"args":["400","120"],"expect":"3.33333333333"},
+        {"args":["-50","25"],"expect":"-2"}
+      ]
+    },
+    {
+      "name": "dso_ending",
+      "category": "efficiency",
+      "params": ["revenue","receivables","days"],
+      "defaults": {"days":"365"},
+      "expr": "receivables / revenue * days",
+      "positive": ["revenue"],
+      "definition": "receivables / revenue * days, in days; days is 365 (a full year) unless given: for a shorter period pass period_days; ending receivables, revenue greater than zero",
+      "active": true,
+      "vectors": [
+        {"args":["3650","600","182.5"],"expect":"30"},
+        {"args":["7300","1000","90"],"expect":"12.3287671233"},
+        {"args":["7300","1000"],"expect":"50"},
+        {"args":["32136","4210"],"expect":"47.8170898681"},
+        {"args":["3","1"],"expect":"121.666666667"}
+      ]
+    },
+    {
+      "name": "dso_average",
+      "category": "efficiency",
+      "params": ["revenue","receivables_begin","receivables_end","days"],
+      "defaults": {"days":"365"},
+      "expr": "((receivables_begin + receivables_end) / 2) / revenue * days",
+      "positive": ["revenue"],
+      "definition": "((receivables_begin + receivables_end) / 2) / revenue * days, in days; days is 365 (a full year) unless given: for a shorter period pass period_days; revenue greater than zero",
+      "active": true,
+      "vectors": [
+        {"args":["3650","500","700","182.5"],"expect":"30"},
+        {"args":["7300","900","1100"],"expect":"50"},
+        {"args":["32136","4000","4210"],"expect":"46.624502116"},
+        {"args":["7","1","2"],"expect":"78.2142857143"}
+      ]
+    },
+    {
+      "name": "dio_ending",
+      "category": "efficiency",
+      "params": ["cost_of_sales","inventory","days"],
+      "defaults": {"days":"365"},
+      "expr": "inventory / abs(cost_of_sales) * days",
+      "definition": "inventory / |cost_of_sales| * days, in days; days is 365 (a full year) unless given: for a shorter period pass period_days; ending inventory, cost_of_sales not zero",
+      "active": true,
+      "vectors": [
+        {"args":["3650","600","182.5"],"expect":"30"},
+        {"args":["3650","600"],"expect":"60"},
+        {"args":["17136","4366"],"expect":"92.9966153128"},
+        {"args":["-3650","600"],"expect":"60"}
+      ]
+    },
+    {
+      "name": "dio_average",
+      "category": "efficiency",
+      "params": ["cost_of_sales","inventory_begin","inventory_end","days"],
+      "defaults": {"days":"365"},
+      "expr": "((inventory_begin + inventory_end) / 2) / abs(cost_of_sales) * days",
+      "definition": "((inventory_begin + inventory_end) / 2) / |cost_of_sales| * days, in days; days is 365 (a full year) unless given: for a shorter period pass period_days; cost_of_sales not zero",
+      "active": true,
+      "vectors": [
+        {"args":["3650","500","700","182.5"],"expect":"30"},
+        {"args":["3650","500","700"],"expect":"60"},
+        {"args":["17136","4034","4366"],"expect":"89.4607843137"},
+        {"args":["7","1","2"],"expect":"78.2142857143"}
+      ]
+    },
+    {
+      "name": "dpo_ending",
+      "category": "efficiency",
+      "params": ["cost_of_sales","accounts_payable","days"],
+      "defaults": {"days":"365"},
+      "expr": "accounts_payable / abs(cost_of_sales) * days",
+      "definition": "accounts_payable / |cost_of_sales| * days, in days (on cost of sales, not purchases); days is 365 (a full year) unless given: for a shorter period pass period_days; cost_of_sales not zero",
+      "active": true,
+      "vectors": [
+        {"args":["3650","450","91.25"],"expect":"11.25"},
+        {"args":["3650","450"],"expect":"45"},
+        {"args":["17136","2266"],"expect":"48.2662231559"},
+        {"args":["-3650","450"],"expect":"45"}
+      ]
+    },
+    {
+      "name": "dpo_average",
+      "category": "efficiency",
+      "params": ["cost_of_sales","accounts_payable_begin","accounts_payable_end","days"],
+      "defaults": {"days":"365"},
+      "expr": "((accounts_payable_begin + accounts_payable_end) / 2) / abs(cost_of_sales) * days",
+      "definition": "((accounts_payable_begin + accounts_payable_end) / 2) / |cost_of_sales| * days, in days (on cost of sales, not purchases); days is 365 (a full year) unless given: for a shorter period pass period_days; cost_of_sales not zero",
+      "active": true,
+      "vectors": [
+        {"args":["3650","400","500","91.25"],"expect":"11.25"},
+        {"args":["3650","400","500"],"expect":"45"},
+        {"args":["17136","1945","2266"],"expect":"44.8475431839"},
+        {"args":["7","1","2"],"expect":"78.2142857143"}
+      ]
+    },
+    {
+      "name": "inventory_turnover_ending",
+      "category": "efficiency",
+      "params": ["cost_of_sales","inventory"],
+      "expr": "abs(cost_of_sales) / inventory",
+      "positive": ["inventory"],
+      "definition": "|cost_of_sales| / inventory, in turns a year (on cost of sales, not revenue); inventory must be greater than zero",
+      "active": true,
+      "vectors": [
+        {"args":["3650","600"],"expect":"6.08333333333"},
+        {"args":["17136","4366"],"expect":"3.92487402657"},
+        {"args":["-3650","600"],"expect":"6.08333333333"}
+      ]
+    },
+    {
+      "name": "inventory_turnover_average",
+      "category": "efficiency",
+      "params": ["cost_of_sales","inventory_begin","inventory_end"],
+      "expr": "abs(cost_of_sales) / ((inventory_begin + inventory_end) / 2)",
+      "positive": ["avg(inventory_begin, inventory_end)"],
+      "definition": "|cost_of_sales| / ((inventory_begin + inventory_end) / 2), in turns a year; the average must be greater than zero",
+      "active": true,
+      "vectors": [
+        {"args":["3650","500","700"],"expect":"6.08333333333"},
+        {"args":["17136","4034","4366"],"expect":"4.08"},
+        {"args":["1","1","5"],"expect":"0.333333333333"}
+      ]
+    },
+    {
+      "name": "cash_conversion_cycle",
+      "category": "efficiency",
+      "params": ["dso","dio","dpo"],
+      "expr": "dso + dio - dpo",
+      "definition": "dso + dio - dpo, in days; use the same variant (ending or average) and the same days for all three",
+      "active": true,
+      "vectors": [
+        {"args":["50","60","45"],"expect":"65"},
+        {"args":["30.5","10.25","80"],"expect":"-39.25"},
+        {"args":["0.1","0.2","0.3"],"expect":"0"}
+      ]
+    },
+    {
+      "name": "roa_ending",
+      "category": "returns",
+      "params": ["net_income","total_assets"],
+      "expr": "net_income / total_assets",
+      "positive": ["total_assets"],
+      "definition": "net_income / total_assets, as a fraction (use pct for display as a percent); ending total assets, greater than zero",
+      "active": true,
+      "vectors": [
+        {"args":["500","10000"],"expect":"0.05"},
+        {"args":["-120","4800"],"expect":"-0.025"},
+        {"args":["1","3"],"expect":"0.333333333333"}
+      ]
+    },
+    {
+      "name": "roa_average",
+      "category": "returns",
+      "params": ["net_income","total_assets_begin","total_assets_end"],
+      "expr": "net_income / ((total_assets_begin + total_assets_end) / 2)",
+      "positive": ["avg(total_assets_begin, total_assets_end)"],
+      "definition": "net_income / ((total_assets_begin + total_assets_end) / 2), as a fraction (use pct for display as a percent); the average must be greater than zero",
+      "active": true,
+      "vectors": [
+        {"args":["500","9000","11000"],"expect":"0.05"},
+        {"args":["-120","4600","5000"],"expect":"-0.025"},
+        {"args":["1","1","5"],"expect":"0.333333333333"}
+      ]
+    },
+    {
+      "name": "roe_ending",
+      "category": "returns",
+      "params": ["net_income","total_equity"],
+      "expr": "net_income / total_equity",
+      "positive": ["total_equity"],
+      "definition": "net_income / total_equity, as a fraction (use pct for display as a percent); ending equity, greater than zero",
+      "active": true,
+      "vectors": [
+        {"args":["10500","42000"],"expect":"0.25"},
+        {"args":["-120","4800"],"expect":"-0.025"},
+        {"args":["1","3"],"expect":"0.333333333333"}
+      ]
+    },
+    {
+      "name": "roe_average",
+      "category": "returns",
+      "params": ["net_income","total_equity_begin","total_equity_end"],
+      "expr": "net_income / ((total_equity_begin + total_equity_end) / 2)",
+      "positive": ["avg(total_equity_begin, total_equity_end)"],
+      "definition": "net_income / ((total_equity_begin + total_equity_end) / 2), as a fraction (use pct for display as a percent); the average must be greater than zero",
+      "active": true,
+      "vectors": [
+        {"args":["10500","35700","42000"],"expect":"0.27027027027"},
+        {"args":["-120","4600","5000"],"expect":"-0.025"},
+        {"args":["1","1","5"],"expect":"0.333333333333"}
+      ]
+    }
+  ]
+}

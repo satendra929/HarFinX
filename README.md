@@ -51,7 +51,7 @@ npm test                                        # tests (no model needed)
 npm run typecheck
 ```
 
-In chat, `/model` lists or switches the model, `/files` lists the workspace, `/skills` lists loaded skills, `/context` shows how much of the earlier conversation the model sees, `/new` clears the conversation, and `exit` quits. Ctrl+C stops a running answer. Settings live in `.env`; every option is explained in `.env.example`.
+In chat, `/model` lists or switches the model, `/files` lists the workspace, `/skills` lists loaded skills, `/formulas` lists the calculator's formulas, `/context` shows how much of the earlier conversation the model sees, `/new` clears the conversation, and `exit` quits. Ctrl+C stops a running answer. Settings live in `.env`; every option is explained in `.env.example`.
 
 ## Choosing a model
 
@@ -61,6 +61,7 @@ Two models have short names: `gemma` (the default) and `qwen`. Any installed Oll
 
 - **Figure check.** Before an answer is shown, each figure is checked against the pages read, the calculator and your question. If one cannot be traced, the model gets one chance to fix it. A figure that still cannot be traced is left out with a note (or shown with a warning if you set `FIGURE_FALLBACK=warn`).
 - **Calculator.** All arithmetic is done by an exact decimal calculator, never by the model. It shows each result in a short readable form, and it refuses a calculation that uses a number that is not printed on a page the model read, not in your question and not an earlier result, so the model has to read the page or work from printed numbers. An empty reply from the model is retried once. Each of these has a switch in `.env.example` if you want the old behaviour.
+- **Formulas.** The calculator's finance formulas (margins, liquidity, leverage, day counts, returns, growth) are in `formulas.json` at the project root, each with its expression, a plain definition and test values. To add one, add an entry; to switch one off, set `"active": false`; then restart. A bad entry is skipped with a note at startup, and `/formulas` shows what loaded. The citation for a calculation shows the formula's full expression. The file has a `version`: if you have edited it, a later release that changes the shipped formulas has to be merged into your copy by hand.
 - **Citations.** A mark such as `[1]` follows each figure that can be cited. The list under the answer gives the file, page, heading, units and the matching row, or for a calculation the formula and the rows its inputs came from.
 - **Traceable is not the same as right.** A citation shows that a figure was printed or calculated, not that the row, period or definition is the one you meant. Confirm on the page.
 

@@ -1,9 +1,8 @@
 // Evaluator: inputs -> steps -> results. Deterministic (no clock, no randomness, no locale), bounded, and free of
 // object-property lookups: names resolve through Maps, so "constructor" or "__proto__" are just unknown names.
-import { FUNCTION_MAP } from "./functions.ts";
 import { CalcError, D, checkFinite, displayLossPercent, parseInputLiteral, shownValue, sig12, type Num } from "./num.ts";
 import { callsOf, literalsOf, namesOf, parse, type Node } from "./parse.ts";
-import { nearNames, PERIOD_DAYS_MAX, PERIOD_DAYS_MIN, power } from "./functions.ts";
+import { FUNCTION_MAP, nearNames, PERIOD_DAYS_MAX, PERIOD_DAYS_MIN, power } from "./functions.ts";
 export { PERIOD_DAYS_MAX, PERIOD_DAYS_MIN };
 
 export const RUN_LIMITS = { maxInputs: 60, maxSteps: 30, maxCalls: 100, maxArgs: 50 };

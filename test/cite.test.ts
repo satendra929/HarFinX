@@ -151,6 +151,17 @@ test("formula: names become the printed numbers, a negative input reads (-473), 
   assert.ok(fm.definitions.length === 1 && /pct_change/.test(fm.definitions[0]));
 });
 
+test("formula: a function from formulas.json shows its whole expression and the default of an omitted optional argument", () => {
+  const l = new Ledger();
+  l.addUser("q");
+  calc(l, 1, { rev: "7,300", rec: "1,000" }, [{ name: "d", expr: "dso_ending(rev, rec)", value: "50", shown: "50", calls: ["dso_ending"] }]);
+  assert.deepEqual(formulaOf(l.calcRecs[0], l).definitions, ["dso_ending(revenue, receivables[, days]) = receivables / revenue * days; days defaults to 365"]);
+  const m = new Ledger();
+  m.addUser("q");
+  calc(m, 1, { a: "1", b: "2" }, [{ name: "s", expr: "avg(a, b)", value: "1.5", shown: "1.5", calls: ["avg"] }]);
+  assert.deepEqual(formulaOf(m.calcRecs[0], m).definitions, ["avg(a, b, ...) = arithmetic mean: (a + b + ...) / count"]); // a primitive keeps its definition
+});
+
 test("formula: an earlier step is inlined with parentheses; a chain that is too long keeps the step names and says what each is", () => {
   const l = new Ledger();
   l.addUser("q");

@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { FORMULA_REPORT } from "./calc/functions.ts";
 import { Agent, type StreamFn } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import type { Config } from "./config.ts";
@@ -368,6 +369,8 @@ export function createEngine(opts: EngineOptions): Engine {
     emptyReplyNudge: opts.emptyReplyNudge !== false,
     reasoning: { history: reasoning.history, thinkingOffSwitch: reasoning.thinkingOff ?? null },
     tools: tools.map((t) => t.name),
+    // The formulas in force (formulas.json): the file's version and hash, the active and switched-off names, and any entry skipped with its reason.
+    formulas: { version: FORMULA_REPORT.version, sha256: FORMULA_REPORT.sha256, active: FORMULA_REPORT.active, inactive: FORMULA_REPORT.inactive, skipped: FORMULA_REPORT.skipped },
     ...(opts.pageRerank ? { pageRerank: { depth: RERANK_DEPTH, chars: RERANK_CHARS } } : {}),
     // Tool descriptions are part of every model call, so the catalog text is recorded: with the system prompt, the tools and the messages the log rebuilds each call.
     ...(opts.skills

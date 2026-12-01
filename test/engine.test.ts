@@ -1258,3 +1258,25 @@ test("F5: RATIO_GUIDANCE puts the ratio sentences in the system prompt the model
   assert.equal(find(off, "session_start")[0].data.ratioGuidance, false);
   assert.doesNotMatch(off.engine.agent.state.systemPrompt, /average of the two balances/);
 });
+
+test("a formula from formulas.json is called, cited with its whole expression and its default, and recorded: the whole flow, scripted", async () => {
+  const page = ["Consolidated Statements of Income", "(in millions)", "Year ended December 31  |  2022  |  2021", "Net sales  |  32,765  |  31,009", "Trade receivables, net  |  4,100  |  3,900"].join("\n");
+  const r = rig({ pages: [page], calcRefuse: true });
+  r.faux.setResponses([
+    fauxAssistantMessage([read], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("calculate", { inputs: { sales: "32,765", rec: "4,100" }, expr: "dso_ending(sales, rec)", dp: 1 }, { id: "t2" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Days sales outstanding were 45.7 days."),
+  ]);
+  assert.equal(await r.engine.ask("What were days sales outstanding in 2022?"), true);
+  assert.deepEqual(r.err, []);
+  assert.equal(find(r, "tool_end").every((e) => e.data.isError !== true), true);
+  assert.match(r.text(), /\[1\]/);
+  assert.match(r.text(), /dso_ending\(revenue, receivables\[, days\]\) = receivables \/ revenue \* days; days defaults to 365/); // the whole expression and the default, in the references
+  assert.match(r.text(), /45\.7/);
+  assert.equal(find(r, "provenance")[0].data.unverified.length, 0);
+  const start = find(r, "session_start")[0].data;
+  assert.equal(start.formulas.skipped.length, 0);
+  assert.ok(start.formulas.active.includes("dso_ending"));
+  assert.match(start.formulas.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(start.formulas.version, 1);
+});

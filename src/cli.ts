@@ -15,6 +15,8 @@ import { createEngine, dim } from "./engine.ts";
 import { createPageScorer } from "./pageScorer.ts";
 import { discoverSkills } from "./skills/catalog.ts";
 import { skillsBanner } from "./skills/listing.ts";
+import { FORMULA_REPORT, FUNCTIONS } from "./calc/functions.ts";
+import { formulasBanner, formulasListing } from "./calc/formulas.ts";
 
 // Clickable page references (OSC 8 links) only in terminals known to support them; elsewhere the escape codes would print as junk.
 const linkSupported = !!process.stdout.isTTY && !!(process.env.WT_SESSION || process.env.TERM_PROGRAM === "vscode");
@@ -158,7 +160,9 @@ async function main(): Promise<void> {
   console.log(dim(`Audit log: ${audit.path}`));
   const skillsLine = skillsBanner(skills, filesEnabled);
   if (skillsLine) console.log(dim(skillsLine));
-  console.log(dim("Commands: /model (list or switch the model), /context (memory level), /files (list the files and the filing each is), /skills (the loaded skills), /new (clear conversation), exit. Ctrl+C stops an answer; at the prompt it quits.\n"));
+  const formulasLine = formulasBanner(FORMULA_REPORT);
+  if (formulasLine) console.log(formulasLine);
+  console.log(dim("Commands: /model (list or switch the model), /context (memory level), /files (list the files and the filing each is), /skills (the loaded skills), /formulas (every calculator formula; /formulas <name> for one), /new (clear conversation), exit. Ctrl+C stops an answer; at the prompt it quits.\n"));
 
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   rl.on("SIGINT", () => {
@@ -197,6 +201,10 @@ async function main(): Promise<void> {
     if (line === "/skills") {
       engine.skillsCommand();
       if (auditStopped()) break;
+      continue;
+    }
+    if (line === "/formulas" || line.startsWith("/formulas ")) {
+      for (const l of formulasListing(FUNCTIONS, FORMULA_REPORT, line.slice("/formulas".length))) console.log(dim(l));
       continue;
     }
     if (line === "/new") {

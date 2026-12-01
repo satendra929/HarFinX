@@ -368,7 +368,8 @@ export function formulaOf(step: CalcRec, ledger: Ledger): Formula {
       }
     };
     collect(step, 0);
-    const definitions = [...calls].map((c) => FUNCTION_MAP.get(c)).filter((f) => f !== undefined).map((f) => `${f.sig} = ${f.definition}`);
+    // A formula from formulas.json shows its expression (so nothing in it is hidden) and its defaults; a primitive shows its definition.
+    const definitions = [...calls].map((c) => FUNCTION_MAP.get(c)).filter((f) => f !== undefined).map((f) => (f.expr !== undefined ? `${f.sig} = ${f.expr}${f.defaultsNote ? `; ${f.defaultsNote}` : ""}` : `${f.sig} = ${f.definition}`));
     const assumed = usesDays && callDays !== undefined ? [`period_days = ${callDays} (the days the period covers; chosen, not a printed figure)`] : [];
     if (full.length <= FORMULA_CHARS) return { text: `${step.shown} = ${full}`, where: [], definitions, assumed };
     // Too long: keep the names of earlier steps and say what each is.
@@ -396,7 +397,7 @@ export function calcEntryLines(e: CalcEntry, ledger: Ledger): string[] {
   const lines = [`  [${e.ref}]  ${f.text}${from}`];
   for (const w of f.where) lines.push(`    ${w}`);
   for (const a of f.assumed) lines.push(`    assumed: ${a}`);
-  for (const d of f.definitions) lines.push(`    ${oneLine(d, 110)}`);
+  for (const d of f.definitions) lines.push(`    ${oneLine(d, 600)}`); // long enough for a whole expression (the parser's limit is 400 characters)
   return lines;
 }
 

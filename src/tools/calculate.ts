@@ -13,12 +13,30 @@ import { oneLine } from "../feedback.ts";
 
 export type CalcShape = "steps" | "expr";
 
-// Names a function offers in two variants (NAME_ending, NAME_average) are listed once as a stem.
+// Names a function offers in two variants (NAME_ending, NAME_average) are listed once as a stem; a lone variant is listed by its own name.
 const VARIANT = /^(.+)_(ending|average)$/;
-const stems = [...new Set(FUNCTIONS.flatMap((f) => VARIANT.exec(f.name)?.[1] ?? []))];
-const FUNCTION_NAMES =
-  FUNCTIONS.filter((f) => !VARIANT.test(f.name)).map((f) => f.name).join(", ") +
-  `; and ${stems.join(", ")}, each as NAME_ending or NAME_average`;
+/** The stems for which both variants are among `names`. */
+function pairedStems(names: string[]): string[] {
+  const seen = new Map<string, Set<string>>();
+  for (const n of names) {
+    const m = VARIANT.exec(n);
+    if (m) seen.set(m[1], (seen.get(m[1]) ?? new Set()).add(m[2]));
+  }
+  return [...seen].filter(([, v]) => v.size === 2).map(([s]) => s);
+}
+/** The names the tool description lists: plain names, then the paired stems. Past `budget` characters the rest is left to `help`. */
+export function functionNamesText(names: string[], budget: number): string {
+  const stems = pairedStems(names);
+  const plain = names.filter((n) => { const m = VARIANT.exec(n); return !(m && stems.includes(m[1])); });
+  const tail = stems.length ? `; and ${stems.join(", ")}, each as NAME_ending or NAME_average` : "";
+  let shown = plain;
+  const text = (list: string[]) => list.join(", ") + (list.length < plain.length ? `, and ${plain.length - list.length} more (ask help)` : "") + tail;
+  while (text(shown).length > budget && shown.length > 1) shown = shown.slice(0, -1);
+  return text(shown);
+}
+/** Room for the shipped names (422 characters) plus about 200 for formulas the owner adds; past it the rest is left to `help`. */
+export const NAMES_BUDGET = 620;
+const FUNCTION_NAMES = functionNamesText(FUNCTIONS.map((f) => f.name), NAMES_BUDGET);
 
 const COMMON =
   "Exact decimal calculator. Use it for EVERY calculation, ratio, percentage, average, growth rate and unit conversion; never compute in your head. " +
@@ -31,8 +49,14 @@ const QUOTE = "Quote the returned `shown` values exactly.";
 
 const INPUTS_SCHEMA = { type: "object", additionalProperties: { type: "string" }, description: "name -> number copied exactly as printed in the source" };
 const PERIOD_DAYS_SCHEMA = { type: "number", minimum: PERIOD_DAYS_MIN, maximum: PERIOD_DAYS_MAX, description: "Days the period covers, for days-based ratios (365 = a year); use the name period_days in expressions" };
-const DAY_FUNCTION = /^(?:dso|dio|dpo)_(?:ending|average)$/;
-const DAYS_NOTE = "if this is a days ratio, dso, dio and dpo (each _ending or _average) compute it; for a part of a year give period_days, which they also take as their last argument.";
+// The day-count functions are the active formulas with a `days` parameter; the note names them (none: no note).
+const DAY_NAMES = FUNCTIONS.filter((f) => f.hasDays).map((f) => f.name);
+const DAY_FUNCTION = new Set(DAY_NAMES);
+const DAY_STEMS = pairedStems(DAY_NAMES);
+const DAY_ITEMS = [...new Set(DAY_NAMES.map((n) => { const m = VARIANT.exec(n); return m && DAY_STEMS.includes(m[1]) ? m[1] : n; }))];
+const DAYS_NOTE = DAY_ITEMS.length
+  ? `if this is a days ratio, ${DAY_ITEMS.length > 1 ? `${DAY_ITEMS.slice(0, -1).join(", ")} and ${DAY_ITEMS[DAY_ITEMS.length - 1]}` : DAY_ITEMS[0]}${DAY_ITEMS.every((i) => DAY_STEMS.includes(i)) ? " (each _ending or _average)" : ""} compute${DAY_ITEMS.length > 1 || DAY_STEMS.length ? "" : "s"} it; for a part of a year give period_days, which they also take as their last argument.`
+  : "";
 const HELP_SCHEMA = { type: "string", description: "A function name or category (" + CATEGORIES.join(", ") + ") to list definitions instead of calculating" };
 
 interface Params {
@@ -214,7 +238,7 @@ export function calculateTool(ledger: Ledger, shape: CalcShape = "steps", option
       if (run.steps.some((s) => s.periodDays !== undefined)) lines.push(`${PERIOD_DAYS} = ${run.steps.find((s) => s.periodDays !== undefined)!.periodDays} (the days the period covers: say so in the answer)`);
       for (const w of warnings) lines.push(`WARNING: ${w}`);
       // A hand-written days ratio: say once that named functions exist for it (a structural test of the expression, never of any wording).
-      if (run.steps.some((s) => !s.calls.some((c) => DAY_FUNCTION.test(c)) && (s.periodDays !== undefined || s.literals.some((l) => l === "360" || l === "365" || l === "366")))) lines.push(`NOTE: ${DAYS_NOTE}`);
+      if (DAYS_NOTE && run.steps.some((s) => !s.calls.some((c) => DAY_FUNCTION.has(c)) && (s.periodDays !== undefined || s.literals.some((l) => l === "360" || l === "365" || l === "366")))) lines.push(`NOTE: ${DAYS_NOTE}`);
       lines.push(QUOTE + " Name the definition only if it is not obvious.");
 
       return {
