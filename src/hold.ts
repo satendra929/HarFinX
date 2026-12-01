@@ -22,17 +22,27 @@ export function classifyReply(m: ReplyLike): ReplyKind {
   return "answer";
 }
 
-/** A user message the harness sent inside the question (the figure repair): it does not start a question. */
+/** A user message the harness sent inside the question (the figure repair, the read nudge, the empty-reply nudge): it does not start a question. */
 export const isRepairMessage = (m: unknown): boolean => (m as { harness?: string } | undefined)?.harness === "repair";
+
+/** Such a message: one fixed text, tagged so that it stays inside its question and never starts one. */
+export function harnessMessage(text: string): { role: "user"; content: { type: "text"; text: string }[]; timestamp: number; harness: "repair" } {
+  return { role: "user", content: [{ type: "text", text }], timestamp: Date.now(), harness: "repair" };
+}
+
+/** The index of the user message that started the current question (-1 when there is none); messages the harness sent inside it are skipped. */
+export function questionStart(messages: readonly unknown[]): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i] as { role?: string } | null | undefined;
+    if (m?.role === "user" && !isRepairMessage(m)) return i;
+  }
+  return -1;
+}
 
 /** The text of the last reply of the current question that is an answer: what the user is shown as the answer, without any mark. */
 export function finalAnswerText(messages: readonly unknown[]): string {
   const list = messages as { role?: string; content?: unknown; stopReason?: string }[];
-  let lastUser = -1;
-  list.forEach((m, i) => {
-    if (m?.role === "user" && !isRepairMessage(m)) lastUser = i;
-  });
-  const answers = list.slice(lastUser + 1).filter((m) => m?.role === "assistant" && Array.isArray(m.content) && classifyReply(m as ReplyLike) === "answer");
+  const answers = list.slice(questionStart(list) + 1).filter((m) => m?.role === "assistant" && Array.isArray(m.content) && classifyReply(m as ReplyLike) === "answer");
   return answers
     .slice(-1) // a question has one answer; after a repair it is the last one
     .flatMap((m) => m.content as { type?: string; text?: unknown }[])

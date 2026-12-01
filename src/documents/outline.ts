@@ -325,7 +325,6 @@ export function outlineOf(pages: readonly string[]): Outline {
   }
   return o;
 }
-export const hasOutline = (pages: readonly string[]) => memo.has(pages);
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9. ]+/g, " ").replace(/\.(?=\s|$)/g, "").replace(/\s+/g, " ").trim();
 

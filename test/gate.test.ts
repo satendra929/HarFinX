@@ -76,6 +76,10 @@ test("redactUncited: an unpaired bold or code mark left by a cut is dropped; a s
 test("untracedWarning: the line of FIGURE_FALLBACK=warn names the figures once each", () => {
   const w = untracedWarning([{ raw: "5.6%", sentence: "a", reason: "x" }, { raw: "5.6%", sentence: "b", reason: "x" }, { raw: "$9", sentence: "c", reason: "x" }]);
   assert.match(w, /^\[check\] 2 figures not traced to your file, your question or the calculator: 5\.6%, \$9\. Verify them against the source\.$/);
+  // one figure: singular wording; more than five: cut off with a count
+  assert.equal(untracedWarning([{ raw: "13.6%", sentence: "a", reason: "x" }]), "[check] 1 figure not traced to your file, your question or the calculator: 13.6%. Verify it against the source.");
+  const seven = ["101.1", "202.2", "303.3", "404.4", "505.5", "606.6", "707.7"].map((raw) => ({ raw, sentence: "s", reason: "x" }));
+  assert.match(untracedWarning(seven), /^\[check\] 7 figures not traced .*: 101\.1, 202\.2, 303\.3, 404\.4, 505\.5 and 2 more\. Verify them against the source\.$/);
 });
 
 test("redactUncited.answerKept: the first sentence that holds a figure decides; a heading or a preamble without a figure does not", () => {

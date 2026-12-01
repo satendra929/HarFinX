@@ -563,7 +563,8 @@ test("text written in a reply that ends in a tool call is never shown; the answe
   assert.ok(JSON.stringify(replies[0].data.message).includes("Draft: net sales were 99,999")); // the audit log keeps the draft
   assert.deepEqual(find(r, "reply_disposition").map((d) => d.data.kind), ["working", "answer"]);
   assert.equal(find(r, "provenance")[0].data.unverified.length, 1); // all assistant text, as before
-  assert.equal(find(r, "figure_gate")[0].data.untraced.length, 0); // only the answer that was shown
+  assert.equal(find(r, "gate_decision")[0].data.untraced.length, 0); // the gate judges only the answer, not the draft
+  assert.equal(find(r, "figure_gate").length, 0); // the old count of the shown answer is no longer written
 });
 
 test("one writing line per reply, then the whole answer", async () => {
@@ -1279,4 +1280,6 @@ test("a formula from formulas.json is called, cited with its whole expression an
   assert.ok(start.formulas.active.includes("dso_ending"));
   assert.match(start.formulas.sha256, /^[0-9a-f]{64}$/);
   assert.equal(start.formulas.version, 1);
+  // every switch that changes what happens to a question is recorded, with the engine's own defaults when one is not passed
+  assert.deepEqual([start.statementTool, start.figureFallback, start.readMinPages, start.readSearchFirst, start.fileListFirst], [false, "redact", 0, false, true]);
 });

@@ -7,7 +7,7 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "
 import { openWorkspace, PROJECT_ROOT, type Workspace } from "../src/workspace.ts";
 import { createDocStore } from "../src/documents/store.ts";
 import type { ParsedPdf } from "../src/documents/pdf.ts";
-import { createEngine, type Engine, RATIO_PROMPT, SKILLS_PROMPT, SYSTEM_PROMPT, systemPromptFor } from "../src/engine.ts";
+import { createEngine, type Engine, RATIO_PROMPT, SKILLS_PROMPT, STATEMENT_PROMPT, SYSTEM_PROMPT, systemPromptFor } from "../src/engine.ts";
 import { reasoningProfile } from "../src/reasoning.ts";
 import { parseContextConfig } from "../src/contextSettings.ts";
 import { discoverSkills, EMPTY_CATALOG, type SkillCatalog } from "../src/skills/catalog.ts";
@@ -298,6 +298,12 @@ test("the ratio sentences: placed once before the arithmetic rule, absent by def
   assert.equal(p.replace(RATIO_PROMPT, ""), SYSTEM_PROMPT);
   const both = systemPromptFor(true, true, true); // with the statement tool and skills on as well
   assert.ok(both.includes(RATIO_PROMPT) && both.includes(SKILLS_PROMPT));
+  // the statement sentence: once, right before the PDF sentence; removing it gives the default prompt
+  const st = systemPromptFor(true, false);
+  assert.equal(st.split(STATEMENT_PROMPT).length, 2);
+  assert.ok(st.includes(STATEMENT_PROMPT + "For a PDF (a filing or report), find"));
+  assert.equal(st.replace(STATEMENT_PROMPT, ""), SYSTEM_PROMPT);
+  assert.equal(both.replace(STATEMENT_PROMPT, "").replace(SKILLS_PROMPT, "").replace(RATIO_PROMPT, ""), SYSTEM_PROMPT);
   assert.doesNotMatch(RATIO_PROMPT, /\d/); // no figure, year or threshold
   assert.doesNotMatch(RATIO_PROMPT, /\b(Apple|Boeing|Goldman|10-K|10-Q|SECQUE|FinanceBench)\b/i);
 });

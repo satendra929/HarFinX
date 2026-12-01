@@ -2,6 +2,7 @@
 // reply finishes with NO answer text and no tool call, the user would see nothing. Discard that reply and ask once more
 // with thinking switched off (when the reasoning profile has such a switch; otherwise it is a plain second attempt).
 import type { Agent } from "@earendil-works/pi-agent-core";
+import { harnessMessage } from "./hold.ts";
 
 /** How a finished reply failed to answer: it holds only reasoning, or nothing at all. */
 export type Answerless = "reasoning_only" | "empty";
@@ -34,8 +35,8 @@ export function lastReasoning(messages: readonly any[]): string {
 export const EMPTY_REPLY_NUDGE = "Your last reply was empty. Continue: make the tool call again if you need one, or give your answer.";
 
 /** The nudge as a conversation message: tagged like the figure repair, so it stays inside its question and never starts one. */
-export function emptyReplyNudge(text: string = EMPTY_REPLY_NUDGE): { role: "user"; content: { type: "text"; text: string }[]; timestamp: number; harness: "repair" } {
-  return { role: "user", content: [{ type: "text", text }], timestamp: Date.now(), harness: "repair" };
+export function emptyReplyNudge(text: string = EMPTY_REPLY_NUDGE): ReturnType<typeof harnessMessage> {
+  return harnessMessage(text);
 }
 
 /**

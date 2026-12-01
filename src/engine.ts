@@ -2,7 +2,6 @@
 // figure check, the references, the audit log, retry-once recovery). cli.ts keeps only what is about the terminal and the
 // process: arguments, configuration, the chat loop and its commands. The model, the audit log, the workspace, the PDF
 // parser and the output are all passed in, so a whole question can run in a test with a scripted model.
-import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { FORMULA_REPORT } from "./calc/functions.ts";
@@ -15,7 +14,7 @@ import { callKey } from "./callKey.ts";
 import type { AuditLog } from "./audit.ts";
 import { readFileTool } from "./tools/readFile.ts";
 import { calcOf, calculateTool } from "./tools/calculate.ts";
-import { Ledger, checkText, extractNumbers, normalise, type SourceMeta } from "./provenance.ts";
+import { Ledger, checkText, type SourceMeta } from "./provenance.ts";
 import { DEFAULT_SOURCE_LIMITS, sourcesForAudit } from "./sources.ts";
 import { buildCitationList, citationsForAudit } from "./cite.ts";
 import { shownOf } from "./shown.ts";
@@ -32,19 +31,18 @@ import { answerTextSince, summarizeCheck } from "./check.ts";
 import { firstDraftWins, gateText, LEFT_OUT_LINE, redactUncited, repairMessage, untracedWarning, WITHHELD_LINE, type DraftOutcome } from "./gate.ts";
 import { answerShape } from "./shape.ts";
 import { isShortAnswer, readMessage, searchMessage } from "./readcheck.ts";
-import { classifyReply, finalAnswerText, ReplyHold } from "./hold.ts";
+import { classifyReply, finalAnswerText, harnessMessage, ReplyHold } from "./hold.ts";
 import { createDocStore, type DocStore } from "./documents/store.ts";
 import { readPageTool } from "./tools/readPage.ts";
 import { searchTool } from "./tools/search.ts";
 import { RERANK_CHARS, RERANK_DEPTH, type PageScoring } from "./documents/rerank.ts";
 import { lineItemTool } from "./tools/lineItem.ts";
-import { formatListing, identify } from "./tools/listFiles.ts";
+import { formatListing, identify, listFilesTool } from "./tools/listFiles.ts";
 import { outlineTool } from "./tools/outline.ts";
 import { PageVisits } from "./documents/visits.ts";
 import { EMPTY_CATALOG, type SkillCatalog } from "./skills/catalog.ts";
 import { skillsListing } from "./skills/listing.ts";
 import { readSkillTool, withoutSkillMarkup } from "./tools/readSkill.ts";
-import { listFilesTool } from "./tools/listFiles.ts";
 import { contextMeter, contextWarning, promptTokens } from "./contextFit.ts";
 import { describeContext, makeContextView, trimLine } from "./context.ts";
 import { CONTEXT_MODES, resolveContext, type ContextMode } from "./contextSettings.ts";
@@ -99,18 +97,21 @@ export const RATIO_PROMPT =
   "Work a ratio out from the printed lines with the calculator; for a name you do not know, state the nearest standard definition as an assumption; say a ratio is not meaningful only when its inputs are missing or do not apply to this kind of company. ";
 const NEVER_ARITHMETIC = "Never do arithmetic yourself:";
 
+const PDF_SENTENCE = "For a PDF (a filing or report), find";
+
+/** `added` put into `prompt` right before or right after `anchor`, which must be in it exactly once (no blind string replace). */
+function insertAt(prompt: string, anchor: string, added: string, where: "before" | "after", what: string): string {
+  const at = prompt.indexOf(anchor);
+  if (at < 0 || prompt.indexOf(anchor, at + 1) >= 0) throw new Error(`the anchor sentence is not in the system prompt exactly once: ${what} cannot be placed`);
+  const cut = where === "before" ? at : at + anchor.length;
+  return prompt.slice(0, cut) + added + prompt.slice(cut);
+}
+
 export function systemPromptFor(statementTool: boolean, skills = false, ratioGuidance = false): string {
-  let prompt = statementTool ? SYSTEM_PROMPT.replace("For a PDF (a filing or report), find", STATEMENT_PROMPT + "For a PDF (a filing or report), find") : SYSTEM_PROMPT;
-  if (skills) {
-    const at = prompt.indexOf(UNTRUSTED);
-    if (at < 0 || prompt.indexOf(UNTRUSTED, at + 1) >= 0) throw new Error("the untrusted-text sentence is not in the system prompt exactly once: the skills sentence cannot be placed");
-    prompt = prompt.slice(0, at + UNTRUSTED.length) + SKILLS_PROMPT + prompt.slice(at + UNTRUSTED.length);
-  }
-  if (ratioGuidance) {
-    const at = prompt.indexOf(NEVER_ARITHMETIC);
-    if (at < 0 || prompt.indexOf(NEVER_ARITHMETIC, at + 1) >= 0) throw new Error("the arithmetic sentence is not in the system prompt exactly once: the ratio sentences cannot be placed");
-    prompt = prompt.slice(0, at) + RATIO_PROMPT + prompt.slice(at);
-  }
+  let prompt = SYSTEM_PROMPT;
+  if (statementTool) prompt = insertAt(prompt, PDF_SENTENCE, STATEMENT_PROMPT, "before", "the statement sentence");
+  if (skills) prompt = insertAt(prompt, UNTRUSTED, SKILLS_PROMPT, "after", "the skills sentence");
+  if (ratioGuidance) prompt = insertAt(prompt, NEVER_ARITHMETIC, RATIO_PROMPT, "before", "the ratio sentences");
   return prompt;
 }
 
@@ -244,7 +245,7 @@ export function createEngine(opts: EngineOptions): Engine {
 
   // Figure provenance: the ledger records what the model was shown (file text, the user's words) and what the calculator returned.
   const ledger = new Ledger();
-  // The answer streams a line at a time, with a dim [S1] after each figure read from a page (src/refs.ts); the numbered
+  // An answer is printed a line at a time, with a dim [n] after each figure that can be cited (src/refs.ts); the numbered
   // list under the answer is built from the same numbers. Model text is made terminal-safe BEFORE a mark is added.
   const refs = new RefNumbers(DEFAULT_SOURCE_LIMITS.entries);
   let currentQuestion = ""; // the user's words of the question being answered: the row choice falls back to them when a sentence names nothing
@@ -296,7 +297,7 @@ export function createEngine(opts: EngineOptions): Engine {
     if (s.removed) out.note(dim(LEFT_OUT_LINE));
   }
   // What the model was shown goes to the ledger. A failure here must not fail the tool call that showed it: it is
-  // written to the audit log and the figures of that text simply stay untraced (the [check] line will say so).
+  // written to the audit log and the figures of that text simply stay uncited (the gate then treats them as such).
   function feedLedger(label: string, text: string, meta: SourceMeta): void {
     try {
       ledger.addSource(label, text, meta);
@@ -367,6 +368,12 @@ export function createEngine(opts: EngineOptions): Engine {
     calcRefuse: opts.calcRefuse !== false,
     ratioGuidance: opts.ratioGuidance === true,
     emptyReplyNudge: opts.emptyReplyNudge !== false,
+    // The other switches that change what happens to a question, as this engine runs them (its defaults, not the CLI's, when one is not passed).
+    statementTool: opts.statementTool === true && opts.filesEnabled,
+    figureFallback: fallbackMode,
+    readMinPages: opts.readMinPages ?? 0,
+    readSearchFirst: opts.readSearchFirst === true && (opts.readMinPages ?? 0) > 0, // it is part of the read check: nothing without it
+    fileListFirst: opts.fileListFirst !== false && opts.filesEnabled,
     reasoning: { history: reasoning.history, thinkingOffSwitch: reasoning.thinkingOff ?? null },
     tools: tools.map((t) => t.name),
     // The formulas in force (formulas.json): the file's version and hash, the active and switched-off names, and any entry skipped with its reason.
@@ -522,6 +529,38 @@ export function createEngine(opts: EngineOptions): Engine {
     () => (model.maxTokens > 0 ? model.maxTokens * REPLY_CHARS_PER_CAP_TOKEN : Infinity), // the current model's cap: /model changes it
   );
 
+  // One second try inside the question (the read nudge and the figure repair): one fixed message tagged as the harness's, sent
+  // quietly (a cut-off reply of it is not shown), then the new answer. It failed when the request threw, the reply looped, the call
+  // limit was reached, the model server reported an error, or there was no answer text; then the message and its replies leave the
+  // conversation and the question keeps its first answer. `stopped`: the user stopped it or the audit log failed, nothing more is
+  // shown (`failure` then holds only a thrown request). The caller records its own event first, so the log reads as before.
+  async function secondTry(text: string): Promise<{ stopped: boolean; failure?: string; answer: string; snapshot: typeof agent.state.messages }> {
+    const snapshot = agent.state.messages.slice();
+    const msg = harnessMessage(text);
+    record("message", { message: msg });
+    pendingAnswer = "";
+    hold.take();
+    runawayReason = undefined;
+    repairing = true;
+    let failure: string | undefined;
+    try {
+      await agent.prompt(msg as never);
+    } catch (err) {
+      failure = `the second try failed: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      repairing = false;
+    }
+    const loop = runawayReason;
+    runawayReason = undefined;
+    hold.take();
+    const answer = pendingAnswer;
+    pendingAnswer = "";
+    if (userAborted || auditError) return { stopped: true, failure, answer: "", snapshot };
+    failure ??= loop ? `a loop in the second try (${loop})` : guard.tripped ? "the call limit in the second try" : agent.state.errorMessage ? "an error in the second try" : !answer.trim() ? "no answer text in the second try" : undefined;
+    if (failure) agent.state.messages = snapshot;
+    return { stopped: false, failure, answer, snapshot };
+  }
+
   // The figure gate (src/gate.ts). The held answer is looked at before anything is printed: when a figure cannot be cited the
   // model gets one fixed message (inside the same question) and answers again; whatever still cannot be cited is left out of
   // what is shown (or, with FIGURE_FALLBACK=warn, reported in a warning line). A second try that gives nothing usable is
@@ -555,35 +594,13 @@ export function createEngine(opts: EngineOptions): Engine {
       const searchFirst = opts.readSearchFirst === true && !thin && !visits.searched() && lastFile !== undefined && room >= 2 && looked < minPages ? { file: lastFile, looked } : undefined;
       const target = thin ?? searchFirst;
       if (target) {
-        const snapshot = agent.state.messages.slice();
         const message = thin ? readMessage(thin.file, thin.looked, thin.missing) : searchMessage(searchFirst!.file, searchFirst!.looked, minPages);
-        const nudge = { role: "user", content: [{ type: "text", text: message }], timestamp: Date.now(), harness: "repair" } as any; // stays inside its question, like the figure repair
         record("read_nudge", { kind: thin ? "pages" : "search", looked: target.looked, pages: thin?.missing ?? [], text: message });
-        record("message", { message: nudge });
-        pendingAnswer = "";
-        hold.take();
-        runawayReason = undefined;
-        repairing = true;
-        let failure: string | undefined;
-        try {
-          await agent.prompt(nudge);
-        } catch (err) {
-          failure = `the second try failed: ${err instanceof Error ? err.message : String(err)}`;
-        } finally {
-          repairing = false;
-        }
-        const loop = runawayReason;
-        runawayReason = undefined;
-        hold.take();
-        if (userAborted || auditError) return; // the user stopped it (or the log failed): nothing more is shown
-        failure ??= loop ? `a loop in the second try (${loop})` : guard.tripped ? "the call limit in the second try" : agent.state.errorMessage ? "an error in the second try" : !pendingAnswer.trim() ? "no answer text in the second try" : undefined;
-        if (failure) {
-          record("read_nudge_failed", { reason: failure });
-          agent.state.messages = snapshot; // the nudge and its replies leave the conversation: the question keeps its first answer
-          pendingAnswer = "";
-        } else {
-          answer = pendingAnswer;
-          pendingAnswer = "";
+        const t = await secondTry(message);
+        if (t.stopped) return; // the user stopped it (or the log failed): nothing more is shown
+        if (t.failure) record("read_nudge_failed", { reason: t.failure });
+        else {
+          answer = t.answer;
           readNudged = true;
           record("read_nudge_done", { kind: thin ? "pages" : "search", before: target.looked, after: visits.looked(thin?.file ?? searchFirst!.file), requested: thin?.missing ?? [], searched: visits.searched() });
         }
@@ -591,36 +608,15 @@ export function createEngine(opts: EngineOptions): Engine {
     }
     failing = look("first", answer);
     if (failing.length && !halted && !auditError) {
-      const snapshot = agent.state.messages.slice();
       const message = repairMessage(failing, !guard.blocked); // a page read would be refused once the reading budget is spent
-      const repairMsg = { role: "user", content: [{ type: "text", text: message }], timestamp: Date.now(), harness: "repair" } as any;
       record("gate_repair", { figures: failing.length, text: message });
-      record("message", { message: repairMsg });
-      pendingAnswer = "";
-      hold.take();
-      runawayReason = undefined;
-      repairing = true;
-      try {
-        await agent.prompt(repairMsg);
-      } catch (err) {
-        repairFailure = `the second try failed: ${err instanceof Error ? err.message : String(err)}`;
-      } finally {
-        repairing = false;
-      }
-      const loop = runawayReason;
-      runawayReason = undefined;
-      hold.take();
-      if (userAborted || auditError) return; // the user stopped it (or the log failed): nothing more is shown
-      const bad = repairFailure ?? (loop ? `a loop in the second try (${loop})` : guard.tripped ? "the call limit in the second try" : agent.state.errorMessage ? "an error in the second try" : !pendingAnswer.trim() ? "no answer text in the second try" : undefined);
-      if (bad) {
-        repairFailure = bad;
-        record("gate_repair_failed", { reason: bad });
-        agent.state.messages = snapshot; // the repair and its replies leave the conversation: the question keeps its first answer
-        pendingAnswer = "";
-      } else {
+      const t = await secondTry(message);
+      if (t.failure) repairFailure = t.failure; // the question's outcome ignores what went wrong in the second try
+      if (t.stopped) return; // the user stopped it (or the log failed): nothing more is shown
+      if (t.failure) record("gate_repair_failed", { reason: t.failure });
+      else {
         const firstDraft = answer;
-        const second = pendingAnswer;
-        pendingAnswer = "";
+        const second = t.answer;
         answer = second;
         draftShown = "repaired";
         failing = look("repaired", second);
@@ -643,7 +639,7 @@ export function createEngine(opts: EngineOptions): Engine {
               }
               if (firstDraftWins(o1, o2)) {
                 record("gate_repair_discarded", { first: { figures: failingFirst.length, ...o1 }, repaired: { figures: failing.length, ...(clean ? {} : o2) } });
-                agent.state.messages = snapshot; // the repair and its replies leave the conversation: the question keeps the draft the user is shown
+                agent.state.messages = t.snapshot; // the repair and its replies leave the conversation: the question keeps the draft the user is shown
                 answer = firstDraft;
                 failing = failingFirst;
                 draftShown = "first";
@@ -791,45 +787,38 @@ export function createEngine(opts: EngineOptions): Engine {
       }
     }
 
-    // Live figure check (src/check.ts): warn-only. It never changes the answer, and a failure here never stops one.
+    // After an answer that ended normally: the warning line of FIGURE_FALLBACK=warn, the references, and two counts for the log.
+    // Each in its own try: none of them changes the answer, and a failure in one never hides another.
     if (!userAborted && !tripped && !auditError && !stuck && !failed) {
-      let checked: ReturnType<typeof checkText> | undefined;
+      if (warnFailing.length) foot(warnLine(untracedWarning(warnFailing))); // FIGURE_FALLBACK=warn: the answer was shown with its uncited figures
+      // The provenance count (src/check.ts): log only. It keeps its input (all assistant text of the question) so runs stay
+      // comparable; what is shown was decided by the gate (`gate_decision`, `answer_shown`).
       try {
-        // The `provenance` event keeps its input (all assistant text of the question) so runs stay comparable; the `figure_gate`
-        // event and the [check] line judge only the answer the user was shown (drafts in tool-call replies are left out).
-        checked = checkText(answerTextSince(agent.state.messages), ledger);
-        const summary = summarizeCheck(checked);
+        const summary = summarizeCheck(checkText(answerTextSince(agent.state.messages), ledger));
         record("provenance", { figures: summary.figures, counts: summary.counts, unverified: summary.unverified.slice(0, 20) });
-        const gate = summarizeCheck(checkText(finalAnswerText(agent.state.messages), ledger));
-        record("figure_gate", { figures: gate.figures, counts: gate.counts, untraced: gate.unverified.slice(0, 20), basis: "answer text as shown" });
-        if (warnFailing.length) foot(warnLine(untracedWarning(warnFailing))); // FIGURE_FALLBACK=warn: the answer was shown with its uncited figures
       } catch (err) {
         record("provenance_error", { error: err instanceof Error ? err.message : String(err) });
-        foot(dim("[check] could not run for this answer"));
       }
 
-      // Where the answer's figures appear in the pages the model read (src/sources.ts). Its own try: a failure here
-      // never hides the [check] line above and never changes the answer.
-      if (checked) {
-        try {
-          // The list is built from the decisions the marks were made from, so the list and the marks cannot disagree.
-          const list = buildCitationList(refs.decisions, refs.order, ledger, opts.links ? pageLink : undefined);
-          if (list.lines.length) {
-            record("sources", { marked: refs.order.length, entries: sourcesForAudit(list.sources), calculations: list.calcEntries.map((c) => ({ ref: c.ref, step: c.step.name, inputsFrom: c.inputsFrom })), notListed: list.sources.many.length, moreEntries: list.sources.moreEntries });
-            for (const l of list.lines) foot(dim(l));
-          }
-          if (refs.decisions.length) record("citations", { figures: citationsForAudit(refs.decisions) });
-        } catch (err) {
-          record("sources_error", { error: err instanceof Error ? err.message : String(err) });
-          foot(dim("[sources] could not be built for this answer"));
+      // The numbered references under the answer (src/cite.ts, src/sources.ts). The list is built from the decisions the marks
+      // were made from, so the list and the marks cannot disagree.
+      try {
+        const list = buildCitationList(refs.decisions, refs.order, ledger, opts.links ? pageLink : undefined);
+        if (list.lines.length) {
+          record("sources", { marked: refs.order.length, entries: sourcesForAudit(list.sources), calculations: list.calcEntries.map((c) => ({ ref: c.ref, step: c.step.name, inputsFrom: c.inputsFrom })), notListed: list.sources.many.length, moreEntries: list.sources.moreEntries });
+          for (const l of list.lines) foot(dim(l));
         }
-        // Period and units (src/periodUnits.ts): logged only, never shown, until a person has read the flags and found most of them real.
-        try {
-          const found = periodUnitsCheck(text, refs.seen, tokensOf(calcInputs), ledger);
-          if (found.length) record("period_units", { findings: found.slice(0, 5) });
-        } catch (err) {
-          record("period_units_error", { error: err instanceof Error ? err.message : String(err) });
-        }
+        if (refs.decisions.length) record("citations", { figures: citationsForAudit(refs.decisions) });
+      } catch (err) {
+        record("sources_error", { error: err instanceof Error ? err.message : String(err) });
+        foot(dim("[sources] could not be built for this answer"));
+      }
+      // Period and units (src/periodUnits.ts): logged only, never shown, until a person has read the flags and found most of them real.
+      try {
+        const found = periodUnitsCheck(text, refs.seen, tokensOf(calcInputs), ledger);
+        if (found.length) record("period_units", { findings: found.slice(0, 5) });
+      } catch (err) {
+        record("period_units_error", { error: err instanceof Error ? err.message : String(err) });
       }
     } else if (!auditError && printedText) {
       // The answer was cut short (Ctrl+C, a limit, a loop or an error): some text was shown, so say that it was not checked.
@@ -846,8 +835,7 @@ export function createEngine(opts: EngineOptions): Engine {
         }
         const trimmed = view.trimmed();
         if (trimmed && contextNow().knobs.trimLine) foot(dim(trimLine(trimmed)));
-        const lastUsage = ([...agent.state.messages] as any[]).reverse().find((m) => m?.role === "assistant" && m.usage)?.usage;
-        const meter = contextMeter(lastUsage, agent.state.model.contextWindow, opts.chat);
+        const meter = contextMeter(lastUsage(), agent.state.model.contextWindow, opts.chat);
         if (meter) foot(meter.high ? warnLine(meter.text) : dim(meter.text));
       } catch (err) {
         record("feedback_error", { error: err instanceof Error ? err.message : String(err) });
@@ -881,6 +869,11 @@ export function createEngine(opts: EngineOptions): Engine {
     return true;
   }
 
+  /** The token usage of the latest assistant reply that reports one (the context meter and /context). */
+  function lastUsage(): any {
+    return ([...agent.state.messages] as any[]).reverse().find((m) => m?.role === "assistant" && m.usage)?.usage;
+  }
+
   // /context shows the memory level and numbers; /context <auto|strict|balanced|lenient|off> changes the level for this session.
   function contextCommand(arg: string): void {
     if (arg) {
@@ -895,8 +888,7 @@ export function createEngine(opts: EngineOptions): Engine {
       view.reset();
       record("context_level", { from, to: contextMode, level: contextNow().level });
     }
-    const lastUsage = ([...agent.state.messages] as any[]).reverse().find((m) => m?.role === "assistant" && m.usage)?.usage;
-    for (const l of describeContext(contextNow(), agent.state.model.contextWindow, view.last(), contextByCommand ? "command" : "setting", promptTokens(lastUsage) || undefined)) out.line(dim(l));
+    for (const l of describeContext(contextNow(), agent.state.model.contextWindow, view.last(), contextByCommand ? "command" : "setting", promptTokens(lastUsage()) || undefined)) out.line(dim(l));
   }
 
   // /files shows what list_files would show the model: every file with its size and, for PDFs, the filing read from the cover.

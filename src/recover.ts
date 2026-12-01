@@ -5,6 +5,7 @@
 // The retry runs with thinking off where the provider has a switch for it, to the end of the question.
 // Kept apart from the CLI so the whole flow can be tested with a scripted model.
 import type { Agent } from "@earendil-works/pi-agent-core";
+import { isRepairMessage } from "./hold.ts";
 import { answerlessReply, emptyReplyNudge, lastReasoning, retryWithoutThinking } from "./repair.ts";
 
 export interface RecoverHooks {
@@ -54,7 +55,7 @@ export async function recoverReply(agent: Agent, h: RecoverHooks): Promise<{ stu
       await retryWithoutThinking(agent, h.setNoThink, nudge);
       // A retry that fails too leaves no trace of the nudge in the conversation (the dropped reply stays dropped, as without a nudge).
       if (nudge && answerlessReply(agent.state.messages)) {
-        const at = agent.state.messages.map((m: any) => m.role === "user" && m.harness === "repair" && m.content?.[0]?.text === nudge.content[0].text).lastIndexOf(true);
+        const at = agent.state.messages.map((m: any) => m.role === "user" && isRepairMessage(m) && m.content?.[0]?.text === nudge.content[0].text).lastIndexOf(true);
         if (at >= 0) agent.state.messages = agent.state.messages.filter((_, i) => i !== at); // this nudge only: an earlier question's stays
       }
       return finish(reasoningSeen);

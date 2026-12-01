@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { classifyReply, finalAnswerText, isRepairMessage, ReplyHold } from "../src/hold.ts";
+import { classifyReply, finalAnswerText, harnessMessage, isRepairMessage, questionStart, ReplyHold } from "../src/hold.ts";
 
 const text = (t: string) => ({ type: "text", text: t });
 const call = { type: "toolCall", id: "c1", name: "read_page", arguments: {} };
@@ -60,4 +60,15 @@ test("finalAnswerText: a repair message does not start a question, and the last 
   assert.equal(isRepairMessage(repair), true);
   assert.equal(isRepairMessage(messages[0]), false);
   assert.equal(isRepairMessage(undefined), false);
+});
+
+test("questionStart: the last user message that is not the harness's; harnessMessage is tagged so it never starts a question", () => {
+  const m = harnessMessage("Answer again.");
+  assert.equal(m.role, "user");
+  assert.deepEqual(m.content, [{ type: "text", text: "Answer again." }]);
+  assert.equal(isRepairMessage(m), true);
+  const messages = [{ role: "user", content: "q1" }, { role: "assistant", content: [] }, { role: "user", content: "q2" }, { role: "assistant", content: [] }, m, null];
+  assert.equal(questionStart(messages), 2);
+  assert.equal(questionStart([]), -1);
+  assert.equal(questionStart([m]), -1);
 });

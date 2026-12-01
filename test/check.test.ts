@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { answerTextSince, checkLine, summarizeCheck } from "../src/check.ts";
+import { answerTextSince, summarizeCheck } from "../src/check.ts";
 import { checkText, Ledger } from "../src/provenance.ts";
 
 const checkAnswer = (text: string, l: Ledger) => summarizeCheck(checkText(text, l));
@@ -42,24 +42,11 @@ test("summarizeCheck counts classes, leaves non-figures out of 'figures', and li
   assert.match(s.unverified[0].context, /13\.6%/);
 });
 
-test("checkLine: a warning lists the unverified figures; a clean answer, or no figures, gets no line", () => {
-  const warn = checkLine(checkAnswer("Margin 11.4% and 13.6%.", ledger()))!;
-  assert.equal(warn.warn, true);
-  assert.equal(warn.text, "[check] 1 figure not traced to your file, your question or the calculator: 13.6%. Verify it against the source.");
-
-  // everything traced: no line (the counts stay in the audit log)
-  assert.equal(checkLine(checkAnswer("Net sales were 11,503 and the margin 11.4%.", ledger())), undefined);
-  assert.equal(checkLine(checkAnswer("Net sales were 11,503.", ledger())), undefined);
-
-  assert.equal(checkLine(checkAnswer("No numbers here, and only the year FY2021.", ledger())), undefined);
-  assert.equal(checkLine(summarizeCheck([])), undefined);
-});
-
-test("checkLine: more than five unverified figures are cut off with a count; plural wording", () => {
-  const s = checkAnswer("Odd values: 101.1, 202.2, 303.3, 404.4, 505.5, 606.6, 707.7.", new Ledger());
-  const line = checkLine(s)!;
-  assert.equal(s.unverified.length, 7);
-  assert.match(line.text, /^\[check\] 7 figures not traced .*: 101\.1, 202\.2, 303\.3, 404\.4, 505\.5 and 2 more\. Verify them against the source\.$/);
+test("summarizeCheck: a clean answer, or one with no figures, lists nothing unverified; seven are all listed", () => {
+  assert.equal(checkAnswer("Net sales were 11,503 and the margin 11.4%.", ledger()).unverified.length, 0);
+  assert.equal(checkAnswer("No numbers here, and only the year FY2021.", ledger()).figures, 0);
+  assert.equal(summarizeCheck([]).figures, 0);
+  assert.equal(checkAnswer("Odd values: 101.1, 202.2, 303.3, 404.4, 505.5, 606.6, 707.7.", new Ledger()).unverified.length, 7);
 });
 
 test("the live check agrees with the checker the offline report uses", () => {

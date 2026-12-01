@@ -10,6 +10,7 @@
 import { carriedHeader } from "./documents/pages.ts";
 import { oneLine } from "./feedback.ts";
 import { DEFAULT_LIMITS } from "./guard.ts";
+import { isRepairMessage } from "./hold.ts";
 import type { ContextKnobs, ResolvedContext } from "./contextSettings.ts";
 
 type Block = { type?: string; text?: unknown; [k: string]: unknown };
@@ -91,8 +92,8 @@ function split(messages: readonly Msg[]): { leading: Msg[]; groups: Group[] } {
   if (first < 0) return { leading: [...messages], groups: [] };
   const groups: Group[] = [];
   for (let i = first; i < messages.length; i++) {
-    // a message the harness sent inside the question (the figure repair, tagged) belongs to the question: it never starts one
-    if (messages[i]?.role === "user" && (messages[i] as { harness?: string }).harness !== "repair") groups.push({ at: i, msgs: [messages[i]] });
+    // a message the harness sent inside the question (tagged, src/hold.ts) belongs to the question: it never starts one
+    if (messages[i]?.role === "user" && !isRepairMessage(messages[i])) groups.push({ at: i, msgs: [messages[i]] });
     else groups[groups.length - 1].msgs.push(messages[i]);
   }
   return { leading: messages.slice(0, first), groups };
