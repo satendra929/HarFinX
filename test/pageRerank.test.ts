@@ -288,8 +288,8 @@ function engineRig(pageRerank?: PageScoring) {
     workspace: ws,
     audit: { write: (type, data) => void audit.push({ type, data: (data ?? {}) as Record<string, any> }) },
     filesEnabled: true,
-    calcShape: "expr",
-    context: parseContextConfig({}), // not loadConfig(): that would read a local .env
+    features: { calcShape: "expr", readMinPages: 0 },
+    context: parseContextConfig({}),
     docs: store(),
     chat: false,
     links: false,

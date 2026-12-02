@@ -3,7 +3,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
-import { isLoopbackUrl, loadConfig, withoutCredentials } from "./config.ts";
+import { featuresOf, isLoopbackUrl, loadConfig, settingsForAudit, withoutCredentials } from "./config.ts";
+import { settingsListing } from "./switches.ts";
 import { createModelFor } from "./model.ts";
 import { aliasOf, findInstalled, listInstalledModels, parseArgs, resolveModel } from "./modelChoice.ts";
 import { ensureWorkspaceDir, openWorkspace, PROJECT_ROOT } from "./workspace.ts";
@@ -17,6 +18,7 @@ import { discoverSkills } from "./skills/catalog.ts";
 import { skillsBanner } from "./skills/listing.ts";
 import { FORMULA_REPORT, FUNCTIONS } from "./calc/functions.ts";
 import { formulasBanner, formulasListing } from "./calc/formulas.ts";
+import { FactStore, type FactsMode } from "./facts/store.ts";
 
 // Clickable page references (OSC 8 links) only in terminals known to support them; elsewhere the escape codes would print as junk.
 const linkSupported = !!process.stdout.isTTY && !!(process.env.WT_SESSION || process.env.TERM_PROGRAM === "vscode");
@@ -60,6 +62,11 @@ async function main(): Promise<void> {
     }
   }
 
+  // Saved facts (src/facts/): read from the workspace's harness folder only when FACTS is ask or auto and file tools are on. A file
+  // that cannot be read stops the start; a bad line is only skipped and counted (/facts).
+  const factStore = cfg.facts !== "off" && filesEnabled ? FactStore.open(workspace.root) : undefined;
+  if (cfg.facts !== "off" && !filesEnabled) console.log(dim(`FACTS=${cfg.facts} is ignored: saved facts need file access.`));
+
   const version = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "package.json"), "utf8")).version;
   const engine = createEngine({
     provider: cfg.provider,
@@ -71,17 +78,9 @@ async function main(): Promise<void> {
     audit,
     filesEnabled,
     skills,
-    calcShape: cfg.calcShape,
-    calcDisplay: cfg.calcDisplay,
-    calcRefuse: cfg.calcRefuse,
-    ratioGuidance: cfg.ratioGuidance,
-    emptyReplyNudge: cfg.emptyReplyNudge,
-    statementTool: cfg.statementTool,
-    figureFallback: cfg.figureFallback,
-    readMinPages: cfg.readMinPages,
-    readSearchFirst: cfg.readSearchFirst,
+    features: featuresOf(cfg),
     ...(pageRerank ? { pageRerank } : {}),
-    fileListFirst: cfg.fileListFirst,
+    ...(factStore ? { facts: { mode: cfg.facts as FactsMode, store: factStore } } : {}),
     context: cfg.context,
     chat: !parsed.prompt,
     links: linkSupported,
@@ -92,6 +91,7 @@ async function main(): Promise<void> {
       provider: cfg.provider,
       ...(cfg.provider === "ollama" ? { ollamaBaseUrl: withoutCredentials(cfg.ollamaBaseUrl) } : {}),
       workspace: workspace.root,
+      settings: settingsForAudit(cfg.settings), // every setting, where it came from; a secret only as set or not set
     },
   });
   const { ask, record } = engine;
@@ -143,7 +143,7 @@ async function main(): Promise<void> {
   }
 
   // Chat mode
-  if (!cfg.envFileFound) console.log(dim("No .env found; using defaults. Copy .env.example to .env to change settings."));
+  if (!cfg.envFileFound) console.log(dim("No .env found: settings come from the environment or their defaults (/settings lists them; .env.example explains each)."));
   console.log(`HarFinX chat —${cfg.provider}/${modelId}`);
   console.log(
     modelIsLocal
@@ -155,14 +155,15 @@ async function main(): Promise<void> {
   console.log(
     filesEnabled
       ? dim(`Workspace (only folder the harness may read): ${workspace.root}`)
-      : "File access: OFF for models that are not on this machine (set ALLOW_CLOUD_FILES=1 to allow; file contents would be sent to the provider)",
+      : "File access: OFF for models that are not on this machine (set ALLOW_CLOUD_FILES=on to allow; file contents would be sent to the provider)",
   );
   console.log(dim(`Audit log: ${audit.path}`));
   const skillsLine = skillsBanner(skills, filesEnabled);
   if (skillsLine) console.log(dim(skillsLine));
   const formulasLine = formulasBanner(FORMULA_REPORT);
   if (formulasLine) console.log(formulasLine);
-  console.log(dim("Commands: /model (list or switch the model), /context (memory level), /files (list the files and the filing each is), /skills (the loaded skills), /formulas (every calculator formula; /formulas <name> for one), /new (clear conversation), exit. Ctrl+C stops an answer; at the prompt it quits.\n"));
+  if (factStore) console.log(dim(`Saved facts: ${cfg.facts} mode, ${factStore.facts().length} facts and ${factStore.notes().length} notes in this workspace${factStore.skipped ? ` (${factStore.skipped} unreadable lines skipped)` : ""}`));
+  console.log(dim(`Commands: /model (list or switch the model), /context (memory level), /settings (every setting and where it came from), /files (list the files and the filing each is), /skills (the loaded skills), /formulas (every calculator formula; /formulas <name> for one)${factStore ? ", /facts (saved facts; /facts save, /facts forget <id>), /remember <note>" : ""}, /new (clear conversation), exit. Ctrl+C stops an answer; at the prompt it quits.\n`));
 
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   rl.on("SIGINT", () => {
@@ -205,6 +206,20 @@ async function main(): Promise<void> {
     }
     if (line === "/formulas" || line.startsWith("/formulas ")) {
       for (const l of formulasListing(FUNCTIONS, FORMULA_REPORT, line.slice("/formulas".length))) console.log(dim(l));
+      continue;
+    }
+    if (line === "/settings") {
+      for (const l of settingsListing(cfg.settings)) console.log(dim(l));
+      continue;
+    }
+    if (line === "/facts" || line.startsWith("/facts ")) {
+      engine.factsCommand(line.slice("/facts".length));
+      if (auditStopped()) break;
+      continue;
+    }
+    if (line === "/remember" || line.startsWith("/remember ")) {
+      engine.rememberCommand(line.slice("/remember".length));
+      if (auditStopped()) break;
       continue;
     }
     if (line === "/new") {

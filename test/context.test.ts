@@ -329,15 +329,15 @@ test("parseContextConfig: unset means auto with no overrides; every setting is r
     { mode: "strict", overrides: { historyShare: 0.4, recentGroups: 3, keepPrevPages: false, stubOver: 800, replyReserve: 2048, charsPerToken: 3, olderForm: "none", trimLine: false } },
   );
   const bad: [Record<string, string>, RegExp][] = [
-    [{ CONTEXT_MEMORY: "tight" }, /CONTEXT_MEMORY must be one of/],
+    [{ CONTEXT_MEMORY: "tight" }, /CONTEXT_MEMORY must be "auto", "strict", "balanced", "lenient" or "off"/],
     [{ CONTEXT_HISTORY_SHARE: "0" }, /CONTEXT_HISTORY_SHARE must be a number from 0.05 to 0.9/],
     [{ CONTEXT_HISTORY_SHARE: "0.95" }, /CONTEXT_HISTORY_SHARE/],
     [{ CONTEXT_HISTORY_SHARE: "a lot" }, /CONTEXT_HISTORY_SHARE/],
     [{ CONTEXT_RECENT_GROUPS: "2.5" }, /CONTEXT_RECENT_GROUPS must be a whole number from 0 to 20/],
     [{ CONTEXT_RECENT_GROUPS: "21" }, /CONTEXT_RECENT_GROUPS/],
     [{ CONTEXT_RECENT_GROUPS: "-1" }, /CONTEXT_RECENT_GROUPS/],
-    [{ CONTEXT_KEEP_PREV_PAGES: "yes" }, /CONTEXT_KEEP_PREV_PAGES must be 0 or 1/],
-    [{ CONTEXT_TRIM_LINE: "2" }, /CONTEXT_TRIM_LINE must be 0 or 1/],
+    [{ CONTEXT_KEEP_PREV_PAGES: "yes" }, /CONTEXT_KEEP_PREV_PAGES must be on or off \(or 1 or 0\)/],
+    [{ CONTEXT_TRIM_LINE: "2" }, /CONTEXT_TRIM_LINE must be on or off/],
     [{ CONTEXT_STUB_OVER: "50" }, /CONTEXT_STUB_OVER must be a whole number from 100/],
     [{ CONTEXT_REPLY_RESERVE: "100" }, /CONTEXT_REPLY_RESERVE must be a whole number from 512/],
     [{ CONTEXT_CHARS_PER_TOKEN: "0.5" }, /CONTEXT_CHARS_PER_TOKEN must be a number from 1 to 6/],
@@ -345,6 +345,7 @@ test("parseContextConfig: unset means auto with no overrides; every setting is r
     [{ CONTEXT_OLDER_FORM: "summary" }, /CONTEXT_OLDER_FORM must be "qa" or "none"/],
   ];
   for (const [env, re] of bad) assert.throws(() => parseContextConfig(env), re, JSON.stringify(env));
+  assert.equal(parseContextConfig({ CONTEXT_TRIM_LINE: "Off" }).overrides.trimLine, false); // the one on/off grammar
 });
 
 test("every setting changes what the view does (a setting nothing reads would be a bug)", () => {

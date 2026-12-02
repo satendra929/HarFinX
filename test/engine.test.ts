@@ -8,6 +8,7 @@ import { openWorkspace, type Workspace } from "../src/workspace.ts";
 import { createDocStore } from "../src/documents/store.ts";
 import { PdfError, type ParsedPdf } from "../src/documents/pdf.ts";
 import { createEngine, type Engine } from "../src/engine.ts";
+import { DEFAULT_FEATURES } from "../src/config.ts";
 import { reasoningProfile } from "../src/reasoning.ts";
 import { parseContextConfig } from "../src/contextSettings.ts";
 import { extractNumbers, normalise } from "../src/provenance.ts";
@@ -90,20 +91,23 @@ function rig(opts: RigOptions = {}): Rig {
       },
     },
     filesEnabled: opts.filesEnabled ?? true,
-    calcShape: "expr",
-    context: parseContextConfig({}), // not loadConfig(): that would read a local .env
+    // Left undefined, a switch takes the settings' default; the read check and the refusal are off unless a test asks for them.
+    features: {
+      calcShape: "expr",
+      statementTool: opts.statementTool,
+      fileListFirst: opts.fileListFirst,
+      figureFallback: opts.figureFallback,
+      readMinPages: opts.readMinPages ?? 0,
+      readSearchFirst: opts.readSearchFirst,
+      emptyReplyNudge: opts.emptyReplyNudge,
+      calcRefuse: opts.calcRefuse ?? false,
+      ratioGuidance: opts.ratioGuidance,
+    },
+    context: parseContextConfig({}),
     docs: opts.docs ?? createDocStore(ws, async (): Promise<ParsedPdf> => ({ pages: opts.pages ?? [PAGE] })),
-    ...(opts.statementTool === undefined ? {} : { statementTool: opts.statementTool }),
-    ...(opts.fileListFirst === undefined ? {} : { fileListFirst: opts.fileListFirst }),
     chat: opts.chat ?? false,
     links: false,
     ...(opts.serverContext ? { serverContext: opts.serverContext } : {}),
-    ...(opts.figureFallback ? { figureFallback: opts.figureFallback } : {}),
-    ...(opts.readMinPages ? { readMinPages: opts.readMinPages } : {}),
-    ...(opts.readSearchFirst ? { readSearchFirst: true } : {}),
-    ...(opts.emptyReplyNudge === undefined ? {} : { emptyReplyNudge: opts.emptyReplyNudge }),
-    calcRefuse: opts.calcRefuse ?? false,
-    ...(opts.ratioGuidance ? { ratioGuidance: true } : {}),
   });
   return { engine, faux, audit, out, err, text: () => out.join("") };
 }
@@ -1139,7 +1143,7 @@ test("an empty reply after a page read: the retry sends the fixed nudge, the ans
   assert.equal(rep[0].data.nudged, true);
   assert.equal(find(r, "repair_failed").length, 0);
   assert.ok(find(r, "message").some((m) => m.data.message.role === "user" && m.data.message.harness === "repair"));
-  assert.equal(find(r, "session_start")[0].data.emptyReplyNudge, true);
+  assert.equal(find(r, "session_start")[0].data.features.emptyReplyNudge, true);
   // the nudge belongs to its question: a second question still starts after it
   r.faux.setResponses([fauxAssistantMessage("Hello again.")]);
   await r.engine.ask("hi");
@@ -1152,7 +1156,7 @@ test("the nudge is off with EMPTY_REPLY_NUDGE=off, and never used with a thinkin
   await off.engine.ask("hi");
   assert.equal(find(off, "repair")[0].data.nudged, undefined);
   assert.ok(!(off.engine.agent.state.messages as any[]).some((m) => m.harness === "repair"));
-  assert.equal(find(off, "session_start")[0].data.emptyReplyNudge, false);
+  assert.equal(find(off, "session_start")[0].data.features.emptyReplyNudge, false);
 
   const sw = rig(); // the default profile has a thinking-off switch: that retry is unchanged
   sw.faux.setResponses([fauxAssistantMessage([]), fauxAssistantMessage("Hello there.")]);
@@ -1185,7 +1189,7 @@ test("a calculation with an input printed nowhere is refused with one fixed text
   assert.match(refusal.content[0].text, /If the page that prints it has not been read yet, read it first/);
   assert.equal(find(r, "gate_repair").length, 0);
   assert.match(r.text(), /5\.7%.*\[1\]/);
-  assert.equal(find(r, "session_start")[0].data.calcRefuse, true);
+  assert.equal(find(r, "session_start")[0].data.features.calcRefuse, true);
 });
 
 test("a number a search result printed is refused with the page to open; reading the page makes the same call run", async () => {
@@ -1209,7 +1213,7 @@ test("CALC_REFUSE off: the same call runs with its warning, as before", async ()
   r.faux.setResponses([fauxAssistantMessage([read], { stopReason: "toolUse" }), calcCall({ a: "32,765", b: "30,000" }, "(a - b) / b", { dp: 1, pct: true }, "c1"), fauxAssistantMessage("Done.")]);
   await r.engine.ask("What was the change in net sales in 2022?");
   assert.deepEqual(find(r, "tool_end").map((e) => e.data.isError), [false, false]);
-  assert.equal(find(r, "session_start")[0].data.calcRefuse, false);
+  assert.equal(find(r, "session_start")[0].data.features.calcRefuse, false);
 });
 
 test("a refused calculation is recorded as calc_refused while the call budget is open", async () => {
@@ -1251,12 +1255,12 @@ test("F5: RATIO_GUIDANCE puts the ratio sentences in the system prompt the model
   const on = rig({ ratioGuidance: true });
   on.faux.setResponses([fauxAssistantMessage("Hello.")]);
   await on.engine.ask("hi");
-  assert.equal(find(on, "session_start")[0].data.ratioGuidance, true);
+  assert.equal(find(on, "session_start")[0].data.features.ratioGuidance, true);
   assert.match(on.engine.agent.state.systemPrompt, /average of the two balances/);
   const off = rig();
   off.faux.setResponses([fauxAssistantMessage("Hello.")]);
   await off.engine.ask("hi");
-  assert.equal(find(off, "session_start")[0].data.ratioGuidance, false);
+  assert.equal(find(off, "session_start")[0].data.features.ratioGuidance, false);
   assert.doesNotMatch(off.engine.agent.state.systemPrompt, /average of the two balances/);
 });
 
@@ -1280,6 +1284,19 @@ test("a formula from formulas.json is called, cited with its whole expression an
   assert.ok(start.formulas.active.includes("dso_ending"));
   assert.match(start.formulas.sha256, /^[0-9a-f]{64}$/);
   assert.equal(start.formulas.version, 1);
-  // every switch that changes what happens to a question is recorded, with the engine's own defaults when one is not passed
-  assert.deepEqual([start.statementTool, start.figureFallback, start.readMinPages, start.readSearchFirst, start.fileListFirst], [false, "redact", 0, false, true]);
+  // every switch that changes what happens to a question is recorded in one object, as the engine runs it
+  assert.deepEqual(start.features, { calcShape: "expr", calcDisplay: "readable", calcRefuse: true, ratioGuidance: false, emptyReplyNudge: true, fileListFirst: true, statementTool: false, figureFallback: "redact", readMinPages: 0, readSearchFirst: false });
+});
+
+test("features: one set of defaults (the settings'); a switch left out takes its default; those needing file access or the read check are off without them", async () => {
+  const bare = createEngine({ provider: "ollama", model: fauxProvider().getModel(), modelId: "fake", reasoning: reasoningProfile("ollama", undefined, "fake"), streamFn: () => { throw new Error("not asked"); }, workspace: ws, audit: { write: () => {} }, filesEnabled: true, context: parseContextConfig({}), chat: false, links: false });
+  assert.ok(bare.agent.state.tools.some((t) => t.name === "calculate"));
+  const seen: Record<string, any>[] = [];
+  const mk = (features: Record<string, unknown>, filesEnabled = true) =>
+    createEngine({ provider: "ollama", model: fauxProvider().getModel(), modelId: "fake", reasoning: reasoningProfile("ollama", undefined, "fake"), streamFn: () => { throw new Error("not asked"); }, workspace: ws, audit: { write: (type, data) => void (type === "session_start" && seen.push(data as any)) }, filesEnabled, features, context: parseContextConfig({}), chat: false, links: false });
+  mk({});
+  assert.deepEqual(seen[0].features, DEFAULT_FEATURES); // the CLI's defaults: READ_MIN_PAGES 3, the refusal on
+  assert.equal(DEFAULT_FEATURES.readMinPages, 3);
+  mk({ statementTool: true, fileListFirst: true, readSearchFirst: true, readMinPages: 0 }, false);
+  assert.deepEqual([seen[1].features.statementTool, seen[1].features.fileListFirst, seen[1].features.readSearchFirst], [false, false, false]);
 });

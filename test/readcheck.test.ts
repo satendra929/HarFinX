@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { PageVisits } from "../src/documents/visits.ts";
 import { isShortAnswer, readMessage, searchMessage, SHORT_ANSWER_WORDS } from "../src/readcheck.ts";
 import { answerShape } from "../src/shape.ts";
-import { DEFAULT_READ_MIN_PAGES, parseReadMinPages } from "../src/config.ts";
+import { configFrom, DEFAULT_READ_MIN_PAGES } from "../src/config.ts";
 
 test("thin: fewer looked-at pages than the minimum names the next listed pages in rank order", () => {
   const v = new PageVisits();
@@ -95,9 +95,10 @@ test("searched: true once a search ran in the question, even one that listed not
 });
 
 test("READ_MIN_PAGES: default 3, 0 turns it off, 5 is the most, anything else is refused", () => {
-  assert.equal(parseReadMinPages(undefined), DEFAULT_READ_MIN_PAGES);
-  assert.equal(parseReadMinPages(""), 3);
-  assert.equal(parseReadMinPages("0"), 0);
-  assert.equal(parseReadMinPages(" 5 "), 5);
-  for (const bad of ["6", "-1", "two", "2.5"]) assert.throws(() => parseReadMinPages(bad), /READ_MIN_PAGES/);
+  const pages = (raw?: string) => configFrom(raw === undefined ? {} : { READ_MIN_PAGES: raw }).readMinPages;
+  assert.equal(pages(), DEFAULT_READ_MIN_PAGES);
+  assert.equal(pages(""), 3);
+  assert.equal(pages("0"), 0);
+  assert.equal(pages(" 5 "), 5);
+  for (const bad of ["6", "-1", "two", "2.5"]) assert.throws(() => pages(bad), /READ_MIN_PAGES/);
 });

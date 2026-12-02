@@ -8,6 +8,13 @@ import { fileURLToPath } from "node:url";
 
 export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+/**
+ * The harness's own folder inside the workspace (the saved facts, src/facts/store.ts). The tools never read or list it: a value
+ * saved there must come back only through `recall`, which checks it on its page, never as file text the model could quote.
+ */
+export const HARNESS_DIR = ".harfinx";
+const isHarnessPath = (rel: string): boolean => fold(rel.split(/[\\/]+/).find((s) => s !== "" && s !== ".") ?? "") === HARNESS_DIR;
+
 export interface ReadOptions {
   signal?: AbortSignal;
   maxBytes?: number;
@@ -123,7 +130,7 @@ export function openWorkspace(
     const target = path.resolve(rootDir, rel);
     if (!isInside(rootDir, target)) throw denied();
     const real = realOrNull(target); // follows symlinks/junctions
-    if (!real || !isInside(rootDir, real)) throw denied();
+    if (!real || !isInside(rootDir, real) || isHarnessPath(path.relative(rootDir, real))) throw denied(); // checked on the real path, so a link to the folder is refused too
     // Residual risk: a path swapped between this check and open (TOCTOU). Not reachable with
     // read-only tools; revisit when a write or shell tool exists.
     let size: number;

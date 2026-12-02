@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { aliasOf, DEFAULT_OLLAMA_MODEL, findInstalled, MODEL_ALIASES, parseArgs, parseInstalled, resolveModel } from "../src/modelChoice.ts";
-import { loadConfig } from "../src/config.ts";
+import { configFrom } from "../src/config.ts";
 import { reasoningProfile } from "../src/reasoning.ts";
 
 test("short names resolve to Ollama tags; other names pass through; names are trimmed and case-insensitive for aliases", () => {
@@ -50,20 +50,11 @@ test("the default model is gemma4:12b", () => {
   assert.equal(DEFAULT_OLLAMA_MODEL, "gemma4:12b");
 });
 
-test("loadConfig: the --model override wins over OLLAMA_MODEL; both accept short names", () => {
-  const saved = process.env.OLLAMA_MODEL;
-  try {
-    delete process.env.OLLAMA_MODEL;
-    // a local .env file may set OLLAMA_MODEL again through process.loadEnvFile(); only the override is asserted then
-    assert.equal(loadConfig({ model: "qwen" }).ollamaModel, "qwen3:14b");
-    process.env.OLLAMA_MODEL = "qwen";
-    assert.equal(loadConfig().ollamaModel, "qwen3:14b");
-    assert.equal(loadConfig({ model: "gemma" }).ollamaModel, "gemma4:12b");
-    assert.equal(loadConfig({ model: "llama3.1:8b" }).ollamaModel, "llama3.1:8b");
-  } finally {
-    if (saved === undefined) delete process.env.OLLAMA_MODEL;
-    else process.env.OLLAMA_MODEL = saved;
-  }
+test("settings: the --model override wins over OLLAMA_MODEL; both accept short names", () => {
+  assert.equal(configFrom({}, undefined, { model: "qwen" }).ollamaModel, "qwen3:14b");
+  assert.equal(configFrom({ OLLAMA_MODEL: "qwen" }).ollamaModel, "qwen3:14b");
+  assert.equal(configFrom({ OLLAMA_MODEL: "qwen" }, undefined, { model: "gemma" }).ollamaModel, "gemma4:12b");
+  assert.equal(configFrom({ OLLAMA_MODEL: "qwen" }, undefined, { model: "llama3.1:8b" }).ollamaModel, "llama3.1:8b");
 });
 
 test("reasoning profile by model: Gemma has no thinking-off switch; other Ollama models keep the provider default", () => {

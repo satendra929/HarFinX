@@ -1,49 +1,35 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createModelFor } from "../src/model.ts";
-import { loadConfig } from "../src/config.ts";
+import { configFrom } from "../src/config.ts";
 
-/** A full config for the Anthropic provider; only the fields under test are set. */
-const anthropicCfg = (key: string) => ({ ...loadConfig({}), provider: "anthropic" as const, anthropicApiKey: key });
+/** The Anthropic provider's settings, from these variables and this .env text: the same path as a real start. */
+const anthropicCfg = (env: Record<string, string>, dotenv?: string) => configFrom({ PROVIDER: "anthropic", ...env }, dotenv);
 
-/** Runs `fn` with the two subscription variables set as given, and restores them. */
-function withAuthEnv(env: { oauth?: string; auth?: string }, fn: () => void): void {
-  const saved = { oauth: process.env.ANTHROPIC_OAUTH_TOKEN, auth: process.env.ANTHROPIC_AUTH_TOKEN };
-  try {
-    for (const [name, value] of [["ANTHROPIC_OAUTH_TOKEN", env.oauth], ["ANTHROPIC_AUTH_TOKEN", env.auth]] as const) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-    fn();
-  } finally {
-    for (const [name, value] of [["ANTHROPIC_OAUTH_TOKEN", saved.oauth], ["ANTHROPIC_AUTH_TOKEN", saved.auth]] as const) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
+test("the Anthropic provider refuses a subscription token in either variable, from the environment or .env, an OAuth-looking key and a missing key", () => {
+  const key = { ANTHROPIC_API_KEY: "sk-ant-api03-fine" };
+  for (const cfg of [anthropicCfg({ ...key, ANTHROPIC_OAUTH_TOKEN: "x" }), anthropicCfg({ ...key, ANTHROPIC_AUTH_TOKEN: "x" }), anthropicCfg(key, "ANTHROPIC_OAUTH_TOKEN=x\n")]) {
+    assert.throws(() => createModelFor(cfg), /Subscription tokens are not allowed/);
   }
-}
+  assert.throws(() => createModelFor(anthropicCfg({ ANTHROPIC_API_KEY: "sk-ant-oat01-subscription" })), /subscription \(OAuth\) token/);
+  assert.throws(() => createModelFor(anthropicCfg({})), /ANTHROPIC_API_KEY is missing/);
+  assert.equal(createModelFor(anthropicCfg(key)).model.provider, "anthropic"); // a Console API key is accepted
+});
 
-test("the Anthropic provider refuses a subscription token in either variable, an OAuth-looking key and a missing key", () => {
-  withAuthEnv({ oauth: "x" }, () => assert.throws(() => createModelFor(anthropicCfg("sk-ant-api03-fine")), /Subscription tokens are not allowed/));
-  withAuthEnv({ auth: "x" }, () => assert.throws(() => createModelFor(anthropicCfg("sk-ant-api03-fine")), /Subscription tokens are not allowed/));
-  withAuthEnv({}, () => {
-    assert.throws(() => createModelFor(anthropicCfg("sk-ant-oat01-subscription")), /subscription \(OAuth\) token/);
-    assert.throws(() => createModelFor(anthropicCfg("")), /ANTHROPIC_API_KEY is missing/);
-    const ok = createModelFor(anthropicCfg("sk-ant-api03-fine")); // a Console API key is accepted
-    assert.equal(ok.model.provider, "anthropic");
-  });
+test("the Anthropic key may live in .env only: the settings carry it, and the provider is built from the settings (nothing is sent)", () => {
+  const cfg = anthropicCfg({}, "ANTHROPIC_API_KEY=sk-ant-api03-from-dotenv\n");
+  assert.equal(cfg.anthropicApiKey, "sk-ant-api03-from-dotenv");
+  assert.equal(createModelFor(cfg).model.provider, "anthropic"); // no "key is missing": model.ts reads the settings, not the environment
 });
 
 test("the local provider is not affected by the subscription variables (the check is for the Anthropic provider only)", () => {
-  withAuthEnv({ oauth: "x", auth: "y" }, () => {
-    const { model } = createModelFor({ ...loadConfig({}), provider: "ollama" as const });
-    assert.equal(model.provider, "ollama");
-  });
+  const { model } = createModelFor(configFrom({ ANTHROPIC_OAUTH_TOKEN: "x", ANTHROPIC_AUTH_TOKEN: "y" }));
+  assert.equal(model.provider, "ollama");
 });
 
 /** The request headers Pi would send to the local server, captured by a fetch that never reaches the network. */
 async function ollamaHeaders(): Promise<Record<string, string>> {
-  const { models, model } = createModelFor({ ...loadConfig({}), provider: "ollama" as const });
+  const { models, model } = createModelFor(configFrom({}));
   let headers: Record<string, string> = {};
   const fetch = (async (_url: unknown, init?: { headers?: unknown }) => {
     const h = init?.headers;

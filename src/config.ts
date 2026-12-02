@@ -1,5 +1,12 @@
+// The harness's settings: every variable is read here, once, through the one reader (src/switches.ts), from the environment,
+// else the project's .env, else the default. Nothing else in the harness reads the environment for a setting.
+import fs from "node:fs";
+import path from "node:path";
+import { parseEnv } from "node:util";
 import { DEFAULT_OLLAMA_MODEL, resolveModel } from "./modelChoice.ts";
-import { parseContextConfig, type ContextConfig } from "./contextSettings.ts";
+import { readContextConfig, type ContextConfig } from "./contextSettings.ts";
+import { readOne, SettingsReader, type SettingInfo } from "./switches.ts";
+import { PROJECT_ROOT } from "./workspace.ts";
 
 export type Provider = "ollama" | "anthropic";
 
@@ -13,6 +20,8 @@ export interface Config {
   ollamaTemperature?: number;
   anthropicModel: string;
   anthropicApiKey: string;
+  /** ANTHROPIC_OAUTH_TOKEN or ANTHROPIC_AUTH_TOKEN is set (environment or .env): the Anthropic provider refuses to start (src/model.ts). */
+  subscriptionTokenSet: boolean;
   workspaceDir: string;
   auditDir: string;
   allowCloudFiles: boolean;
@@ -41,16 +50,35 @@ export interface Config {
   skillsDir: string;
   /** SKILLS_DIR was set by the user, so a missing folder is said at startup instead of ignored. */
   skillsDirExplicit: boolean;
+  /** FACTS (default off): ask keeps the cited figures of each answer for /facts save, auto saves them at once; either way /remember saves notes and `recall` looks them up (src/facts/). */
+  facts: "off" | "ask" | "auto";
   /** Override of the provider's reasoning-history policy (src/reasoning.ts); undefined means the profile default. */
   reasoningHistory?: "drop" | "latest" | "keep";
   /** How much of the earlier conversation the model is shown (src/contextSettings.ts). */
   context: ContextConfig;
+  /** Every setting as read: what may be shown (no secret), where it came from and its kind (/settings and the audit log). */
+  settings: SettingInfo[];
   envFileFound: boolean;
 }
 
+/** The switches that change what happens to a question: the engine takes them as one object (src/engine.ts). */
+export type Features = Pick<Config, "calcShape" | "calcDisplay" | "calcRefuse" | "ratioGuidance" | "emptyReplyNudge" | "fileListFirst" | "statementTool" | "figureFallback" | "readMinPages" | "readSearchFirst">;
+export const featuresOf = (c: Features): Features => ({
+  calcShape: c.calcShape,
+  calcDisplay: c.calcDisplay,
+  calcRefuse: c.calcRefuse,
+  ratioGuidance: c.ratioGuidance,
+  emptyReplyNudge: c.emptyReplyNudge,
+  fileListFirst: c.fileListFirst,
+  statementTool: c.statementTool,
+  figureFallback: c.figureFallback,
+  readMinPages: c.readMinPages,
+  readSearchFirst: c.readSearchFirst,
+});
+
 /**
  * Whether a model server URL points at this machine (localhost, 127.x.x.x or ::1). A server anywhere else gets the same
- * privacy treatment as a cloud model: file tools stay off unless ALLOW_CLOUD_FILES=1, because file contents would leave the machine.
+ * privacy treatment as a cloud model: file tools stay off unless ALLOW_CLOUD_FILES=on, because file contents would leave the machine.
  */
 export function isLoopbackUrl(url: string): boolean {
   try {
@@ -74,85 +102,80 @@ export function withoutCredentials(url: string): string {
 }
 
 export const DEFAULT_OLLAMA_CONTEXT = 16384;
-const MIN_CONTEXT = 2048;
-const MAX_CONTEXT = 1_048_576;
-
-/** Parses OLLAMA_CONTEXT_LENGTH: a whole number of tokens; empty or unset means the default. */
-export function parseContextLength(raw: string | undefined): number {
-  const text = raw?.trim();
-  if (!text) return DEFAULT_OLLAMA_CONTEXT;
-  const n = Number(text);
-  if (!/^\d+$/.test(text) || n < MIN_CONTEXT || n > MAX_CONTEXT) {
-    throw new Error(`OLLAMA_CONTEXT_LENGTH must be a whole number of tokens between ${MIN_CONTEXT} and ${MAX_CONTEXT} (got "${text}").`);
-  }
-  return n;
-}
-
-/** Parses OLLAMA_TEMPERATURE: a number from 0 to 2; empty or unset means the model's own default (undefined). */
-export function parseTemperature(raw: string | undefined): number | undefined {
-  const text = raw?.trim();
-  if (!text) return undefined;
-  const n = Number(text);
-  if (!/^\d+(?:\.\d+)?$/.test(text) || n > 2) throw new Error(`OLLAMA_TEMPERATURE must be a number from 0 to 2 (got "${text}").`);
-  return n;
-}
-
 export const DEFAULT_READ_MIN_PAGES = 3;
+const OLLAMA_TEMPERATURE = (r: SettingsReader) => r.num("OLLAMA_TEMPERATURE", 0, 2, undefined);
 
-/** Parses READ_MIN_PAGES: a whole number from 0 (off) to 5; empty or unset means the default. */
-export function parseReadMinPages(raw: string | undefined): number {
-  const text = raw?.trim();
-  if (!text) return DEFAULT_READ_MIN_PAGES;
-  if (!/^\d+$/.test(text) || Number(text) > 5) throw new Error(`READ_MIN_PAGES must be a whole number from 0 (off) to 5 (got "${text}").`);
-  return Number(text);
+/** OLLAMA_TEMPERATURE on its own: a number from 0 to 2; empty or unset means the model's own default (undefined). */
+export const parseTemperature = (raw: string | undefined): number | undefined => readOne(OLLAMA_TEMPERATURE, { OLLAMA_TEMPERATURE: raw });
+
+/**
+ * The settings from these variables (`env`) and this .env text (none by default). Pure: tests use it, so a local .env never
+ * changes a test. A bad value, or a key in .env that is no setting, stops it with every problem named at once.
+ */
+export function configFrom(env: Readonly<Record<string, string | undefined>>, dotenvText?: string, overrides: { model?: string } = {}): Config {
+  const r = new SettingsReader(env, dotenvText === undefined ? {} : parseEnv(dotenvText.replace(/^﻿/, ""))); // Windows tools often start a UTF-8 file with a byte-order mark
+  const experiment = { category: "experiment" } as const;
+  const rollback = { category: "rollback" } as const;
+  const provider = r.choice("PROVIDER", ["ollama", "anthropic"] as const, "ollama");
+  const ollamaModel = r.text("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL);
+  const temperature = OLLAMA_TEMPERATURE(r);
+  const skillsDir = r.text("SKILLS_DIR", "skills");
+  const cfg: Config = {
+    provider,
+    ollamaModel: resolveModel(overrides.model?.trim() || ollamaModel),
+    ollamaBaseUrl: r.text("OLLAMA_BASE_URL", "http://localhost:11434/v1", { show: withoutCredentials }),
+    ollamaContext: r.int("OLLAMA_CONTEXT_LENGTH", 2048, 1_048_576, DEFAULT_OLLAMA_CONTEXT),
+    ollamaTemperature: provider === "ollama" ? temperature : undefined,
+    anthropicModel: r.text("ANTHROPIC_MODEL", "claude-haiku-5-5"),
+    anthropicApiKey: r.text("ANTHROPIC_API_KEY", "", { secret: true }),
+    subscriptionTokenSet: r.isSet("ANTHROPIC_OAUTH_TOKEN") || r.isSet("ANTHROPIC_AUTH_TOKEN"),
+    workspaceDir: r.text("WORKSPACE_DIR", "workspace"),
+    auditDir: r.text("AUDIT_DIR", "audit"),
+    allowCloudFiles: r.onOff("ALLOW_CLOUD_FILES", false),
+    skillsDir,
+    skillsDirExplicit: r.settings.find((s) => s.name === "SKILLS_DIR")?.source !== "default",
+    figureFallback: r.choice("FIGURE_FALLBACK", ["redact", "warn"] as const, "redact"),
+    readMinPages: r.int("READ_MIN_PAGES", 0, 5, DEFAULT_READ_MIN_PAGES),
+    reasoningHistory: r.choice("REASONING_HISTORY", ["drop", "latest", "keep"] as const, undefined),
+    statementTool: r.onOff("STATEMENT_TOOL", false, experiment),
+    pageRerank: r.onOff("PAGE_RERANK", false, experiment),
+    ratioGuidance: r.onOff("RATIO_GUIDANCE", false, experiment),
+    readSearchFirst: r.onOff("READ_SEARCH_FIRST", false, experiment),
+    facts: r.choice("FACTS", ["off", "ask", "auto"] as const, "off", experiment),
+    calcShape: r.choice("CALC_SHAPE", ["steps", "expr"] as const, "steps", experiment),
+    calcDisplay: r.choice("CALC_DISPLAY", ["readable", "exact"] as const, "readable", rollback),
+    calcRefuse: r.onOff("CALC_REFUSE", true, rollback),
+    emptyReplyNudge: r.onOff("EMPTY_REPLY_NUDGE", true, rollback),
+    fileListFirst: r.onOff("FILE_LIST_FIRST", true, rollback),
+    context: readContextConfig(r),
+    settings: r.settings,
+    envFileFound: dotenvText !== undefined,
+  };
+  r.done();
+  if (overrides.model?.trim()) r.override("OLLAMA_MODEL", cfg.ollamaModel); // --model wins: the record says so
+  return cfg;
 }
 
-/** `overrides.model` (the --model flag) wins over OLLAMA_MODEL; either may be a short name such as "gemma". */
+/** The switches' defaults (nothing set, no .env): the engine's defaults, so the CLI and an engine built elsewhere agree. */
+export const DEFAULT_FEATURES: Readonly<Features> = Object.freeze(featuresOf(configFrom({})));
+
+/** The settings of this run: the process environment and the project's .env (if there is one). `overrides.model` (the --model flag) wins over OLLAMA_MODEL; either may be a short name such as "gemma". */
 export function loadConfig(overrides: { model?: string } = {}): Config {
-  let envFileFound = true;
+  return configFrom(process.env, readDotenv(), overrides);
+}
+
+/** The text of the project's .env, or undefined when there is none. It is read, never put into the process environment. */
+export function readDotenv(): string | undefined {
+  const file = path.join(PROJECT_ROOT, ".env");
   try {
-    process.loadEnvFile();
-  } catch {
-    envFileFound = false; // missing .env is fine: fall back to defaults
+    return fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(`Cannot read ${file}: ${err instanceof Error ? err.message : String(err)}`);
   }
+}
 
-  const env = process.env;
-  const provider = (env.PROVIDER?.trim() || "ollama").toLowerCase();
-  if (provider !== "ollama" && provider !== "anthropic") {
-    throw new Error(`PROVIDER must be "ollama" or "anthropic" (got "${provider}").`);
-  }
-
-  const reasoningHistory = env.REASONING_HISTORY?.trim().toLowerCase() || undefined;
-  if (reasoningHistory !== undefined && reasoningHistory !== "drop" && reasoningHistory !== "latest" && reasoningHistory !== "keep") {
-    throw new Error(`REASONING_HISTORY must be "drop", "latest" or "keep" (got "${reasoningHistory}").`);
-  }
-
-  return {
-    provider,
-    ollamaModel: resolveModel(overrides.model?.trim() || env.OLLAMA_MODEL?.trim() || DEFAULT_OLLAMA_MODEL),
-    ollamaBaseUrl: env.OLLAMA_BASE_URL?.trim() || "http://localhost:11434/v1",
-    ollamaContext: parseContextLength(env.OLLAMA_CONTEXT_LENGTH),
-    ollamaTemperature: provider === "ollama" ? parseTemperature(env.OLLAMA_TEMPERATURE) : undefined,
-    anthropicModel: env.ANTHROPIC_MODEL?.trim() || "claude-haiku-5-5",
-    anthropicApiKey: env.ANTHROPIC_API_KEY?.trim() || "",
-    workspaceDir: env.WORKSPACE_DIR?.trim() || "workspace",
-    auditDir: env.AUDIT_DIR?.trim() || "audit",
-    allowCloudFiles: env.ALLOW_CLOUD_FILES?.trim() === "1",
-    calcShape: env.CALC_SHAPE?.trim() === "expr" ? "expr" : "steps",
-    calcDisplay: env.CALC_DISPLAY?.trim().toLowerCase() === "exact" ? "exact" : "readable",
-    ratioGuidance: env.RATIO_GUIDANCE?.trim().toLowerCase() === "on",
-    calcRefuse: env.CALC_REFUSE?.trim().toLowerCase() !== "off",
-    emptyReplyNudge: env.EMPTY_REPLY_NUDGE?.trim().toLowerCase() !== "off",
-    fileListFirst: env.FILE_LIST_FIRST?.trim().toLowerCase() !== "off",
-    statementTool: env.STATEMENT_TOOL?.trim().toLowerCase() === "on",
-    figureFallback: env.FIGURE_FALLBACK?.trim().toLowerCase() === "warn" ? "warn" : "redact",
-    readMinPages: parseReadMinPages(env.READ_MIN_PAGES),
-    readSearchFirst: env.READ_SEARCH_FIRST?.trim().toLowerCase() === "on",
-    pageRerank: env.PAGE_RERANK?.trim().toLowerCase() === "on",
-    skillsDir: env.SKILLS_DIR?.trim() || "skills",
-    skillsDirExplicit: !!env.SKILLS_DIR?.trim(),
-    reasoningHistory,
-    context: parseContextConfig(env),
-    envFileFound,
-  };
+/** Every setting for the audit log and an eval manifest: name to what may be shown and where it came from. */
+export function settingsForAudit(settings: readonly SettingInfo[]): Record<string, { value: string; source: string }> {
+  return Object.fromEntries(settings.map((s) => [s.name, { value: s.shown, source: s.source }]));
 }

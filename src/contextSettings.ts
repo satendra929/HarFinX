@@ -2,6 +2,7 @@
 // that follows the model's context window. Pure: parsing and resolving only.
 
 import { DEFAULT_LIMITS } from "./guard.ts";
+import { readOne, type SettingsReader } from "./switches.ts";
 
 export type ContextLevel = "strict" | "balanced" | "lenient";
 export type ContextMode = ContextLevel | "auto" | "off";
@@ -64,46 +65,22 @@ export function resolveContext(cfg: ContextConfig, window: number): ResolvedCont
   return { mode: cfg.mode, level, knobs: { ...base, ...cfg.overrides }, overridden: Object.keys(cfg.overrides) as (keyof ContextKnobs)[] };
 }
 
-function number(name: string, raw: string, min: number, max: number, whole: boolean): number {
-  const n = Number(raw);
-  if (!/^\d+(\.\d+)?$/.test(raw) || (whole && !/^\d+$/.test(raw)) || !(n >= min && n <= max)) {
-    throw new Error(`${name} must be ${whole ? "a whole number" : "a number"} from ${min} to ${max} (got "${raw}").`);
-  }
-  return n;
+/** CONTEXT_MEMORY and the single-knob settings, through the settings reader. A knob that is not set is left to the level's preset. */
+export function readContextConfig(r: SettingsReader): ContextConfig {
+  const mode = r.choice("CONTEXT_MEMORY", CONTEXT_MODES, "auto");
+  const knobs: Partial<ContextKnobs> = {
+    historyShare: r.num("CONTEXT_HISTORY_SHARE", 0.05, 0.9, undefined),
+    recentGroups: r.int("CONTEXT_RECENT_GROUPS", 0, 20, undefined),
+    keepPrevPages: r.onOff("CONTEXT_KEEP_PREV_PAGES", undefined),
+    stubOver: r.int("CONTEXT_STUB_OVER", 100, 100_000, undefined),
+    replyReserve: r.int("CONTEXT_REPLY_RESERVE", 512, 100_000, undefined),
+    charsPerToken: r.num("CONTEXT_CHARS_PER_TOKEN", 1, 6, undefined),
+    olderForm: r.choice("CONTEXT_OLDER_FORM", ["qa", "none"] as const, undefined),
+    trimLine: r.onOff("CONTEXT_TRIM_LINE", undefined),
+  };
+  const overrides = Object.fromEntries(Object.entries(knobs).filter(([, v]) => v !== undefined)) as Partial<ContextKnobs>;
+  return { mode, overrides };
 }
 
-function flag(name: string, raw: string): boolean {
-  if (raw !== "0" && raw !== "1") throw new Error(`${name} must be 0 or 1 (got "${raw}").`);
-  return raw === "1";
-}
-
-/** Reads CONTEXT_MEMORY and the single-knob settings from the environment. Unset or blank means the default; a bad value stops startup with a plain message. */
-export function parseContextConfig(env: Record<string, string | undefined>): ContextConfig {
-  const get = (name: string) => env[name]?.trim() || undefined;
-  const mode = (get("CONTEXT_MEMORY") ?? "auto").toLowerCase();
-  if (!CONTEXT_MODES.includes(mode as ContextMode)) throw new Error(`CONTEXT_MEMORY must be one of ${CONTEXT_MODES.join(", ")} (got "${mode}").`);
-
-  const overrides: Partial<ContextKnobs> = {};
-  const share = get("CONTEXT_HISTORY_SHARE");
-  if (share !== undefined) {
-    overrides.historyShare = number("CONTEXT_HISTORY_SHARE", share, 0.05, 0.9, false);
-  }
-  const recent = get("CONTEXT_RECENT_GROUPS");
-  if (recent !== undefined) overrides.recentGroups = number("CONTEXT_RECENT_GROUPS", recent, 0, 20, true);
-  const prev = get("CONTEXT_KEEP_PREV_PAGES");
-  if (prev !== undefined) overrides.keepPrevPages = flag("CONTEXT_KEEP_PREV_PAGES", prev);
-  const stub = get("CONTEXT_STUB_OVER");
-  if (stub !== undefined) overrides.stubOver = number("CONTEXT_STUB_OVER", stub, 100, 100_000, true);
-  const reserve = get("CONTEXT_REPLY_RESERVE");
-  if (reserve !== undefined) overrides.replyReserve = number("CONTEXT_REPLY_RESERVE", reserve, 512, 100_000, true);
-  const cpt = get("CONTEXT_CHARS_PER_TOKEN");
-  if (cpt !== undefined) overrides.charsPerToken = number("CONTEXT_CHARS_PER_TOKEN", cpt, 1, 6, false);
-  const older = get("CONTEXT_OLDER_FORM")?.toLowerCase();
-  if (older !== undefined) {
-    if (older !== "qa" && older !== "none") throw new Error(`CONTEXT_OLDER_FORM must be "qa" or "none" (got "${older}").`);
-    overrides.olderForm = older;
-  }
-  const trim = get("CONTEXT_TRIM_LINE");
-  if (trim !== undefined) overrides.trimLine = flag("CONTEXT_TRIM_LINE", trim);
-  return { mode: mode as ContextMode, overrides };
-}
+/** The context settings from these variables alone (tests, and engines built without the CLI). A bad value stops with every problem named. */
+export const parseContextConfig = (env: Record<string, string | undefined>): ContextConfig => readOne(readContextConfig, env);

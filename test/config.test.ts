@@ -1,25 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_OLLAMA_CONTEXT, isLoopbackUrl, parseContextLength, withoutCredentials } from "../src/config.ts";
+import fs from "node:fs";
+import { configFrom, DEFAULT_FEATURES, DEFAULT_OLLAMA_CONTEXT, featuresOf, isLoopbackUrl, settingsForAudit, withoutCredentials, type Config } from "../src/config.ts";
+import { settingsListing } from "../src/switches.ts";
 
-test("parseContextLength: unset, empty or blank means the default window", () => {
-  assert.equal(parseContextLength(undefined), DEFAULT_OLLAMA_CONTEXT);
-  assert.equal(parseContextLength(""), DEFAULT_OLLAMA_CONTEXT);
-  assert.equal(parseContextLength("   "), DEFAULT_OLLAMA_CONTEXT);
+const window = (raw: string) => configFrom({ OLLAMA_CONTEXT_LENGTH: raw }).ollamaContext;
+
+test("OLLAMA_CONTEXT_LENGTH: unset or blank is the default window; a whole number of tokens is taken as written; anything else is refused by name", () => {
+  for (const blank of ["", "   "]) assert.equal(window(blank), DEFAULT_OLLAMA_CONTEXT);
   assert.equal(DEFAULT_OLLAMA_CONTEXT, 16384);
-});
-
-test("parseContextLength: a whole number of tokens is taken as written (surrounding spaces allowed)", () => {
-  assert.equal(parseContextLength("8192"), 8192);
-  assert.equal(parseContextLength(" 32768 "), 32768);
-  assert.equal(parseContextLength("2048"), 2048);
-  assert.equal(parseContextLength("1048576"), 1_048_576);
-});
-
-test("parseContextLength: rejects values that are not a sensible window, and says which variable", () => {
-  for (const bad of ["abc", "8k", "8192.5", "-8192", "0", "2047", "1048577", "1e4", "0x2000"]) {
-    assert.throws(() => parseContextLength(bad), /OLLAMA_CONTEXT_LENGTH must be a whole number/, bad);
-  }
+  for (const [raw, n] of [["8192", 8192], [" 32768 ", 32768], ["2048", 2048], ["1048576", 1_048_576]] as const) assert.equal(window(raw), n);
+  for (const bad of ["abc", "8k", "8192.5", "-8192", "0", "2047", "1048577", "1e4", "0x2000"]) assert.throws(() => window(bad), /OLLAMA_CONTEXT_LENGTH must be a whole number/, bad);
 });
 
 test("isLoopbackUrl: this machine is local; any other host (a LAN address, a name, a cloud endpoint) is not, and an unreadable URL is not", () => {
@@ -34,78 +25,109 @@ test("withoutCredentials: a user:password part never reaches the audit log; the 
   assert.equal(withoutCredentials("nonsense with secret"), "(not a valid URL)");
 });
 
-// ---- loadConfig: every switch, one table ---------------------------------------------------------------
+// ---- the settings: one reader, one grammar (configFrom is pure: a local .env never changes these tests) --------------
 
-import fs from "node:fs";
-import { loadConfig, type Config } from "../src/config.ts";
-
-/** Runs `fn` with these environment variables set (undefined deletes one) and restores them. */
-function withEnv<T>(vars: Record<string, string | undefined>, fn: () => T): T {
-  const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
-  try {
-    for (const [k, v] of Object.entries(vars)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-    return fn();
-  } finally {
-    for (const [k, v] of Object.entries(saved)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-}
-
-// [variable, value, field, expected]. Each variable is set explicitly, so a local .env cannot change the outcome.
-const SWITCHES: [string, string, keyof Config, unknown][] = [
+// [variable, value, field, expected]: the on/off grammar (on, off, 1, 0, any case) and the choices (any case).
+const VALUES: [string, string, keyof Config, unknown][] = [
   ["ALLOW_CLOUD_FILES", "1", "allowCloudFiles", true],
-  ["ALLOW_CLOUD_FILES", "true", "allowCloudFiles", false], // privacy: only "1" opens file access to a remote model
-  ["ALLOW_CLOUD_FILES", "yes", "allowCloudFiles", false],
-  ["FIGURE_FALLBACK", "warn", "figureFallback", "warn"],
+  ["ALLOW_CLOUD_FILES", "On", "allowCloudFiles", true],
+  ["ALLOW_CLOUD_FILES", "0", "allowCloudFiles", false],
   ["FIGURE_FALLBACK", " WARN ", "figureFallback", "warn"],
   ["FIGURE_FALLBACK", "redact", "figureFallback", "redact"],
-  ["FIGURE_FALLBACK", "anything", "figureFallback", "redact"],
   ["PAGE_RERANK", "on", "pageRerank", true],
-  ["PAGE_RERANK", "yes", "pageRerank", false],
   ["STATEMENT_TOOL", "ON", "statementTool", true],
-  ["STATEMENT_TOOL", "1", "statementTool", false],
+  ["STATEMENT_TOOL", "1", "statementTool", true],
   ["FILE_LIST_FIRST", "off", "fileListFirst", false],
-  ["FILE_LIST_FIRST", "no", "fileListFirst", true],
   ["READ_SEARCH_FIRST", "on", "readSearchFirst", true],
-  ["READ_SEARCH_FIRST", "true", "readSearchFirst", false],
-  ["CALC_SHAPE", "expr", "calcShape", "expr"],
-  ["CALC_SHAPE", "steps", "calcShape", "steps"],
-  ["CALC_SHAPE", "other", "calcShape", "steps"],
+  ["CALC_SHAPE", "Expr", "calcShape", "expr"],
   ["CALC_DISPLAY", " Exact ", "calcDisplay", "exact"],
-  ["CALC_DISPLAY", "readable", "calcDisplay", "readable"],
-  ["CALC_DISPLAY", "other", "calcDisplay", "readable"],
   ["CALC_REFUSE", "OFF", "calcRefuse", false],
-  ["CALC_REFUSE", "on", "calcRefuse", true],
-  ["CALC_REFUSE", "other", "calcRefuse", true],
-  ["EMPTY_REPLY_NUDGE", "off", "emptyReplyNudge", false],
-  ["EMPTY_REPLY_NUDGE", "on", "emptyReplyNudge", true],
-  ["EMPTY_REPLY_NUDGE", "other", "emptyReplyNudge", true],
+  ["EMPTY_REPLY_NUDGE", "0", "emptyReplyNudge", false],
   ["RATIO_GUIDANCE", "on", "ratioGuidance", true],
-  ["RATIO_GUIDANCE", "yes", "ratioGuidance", false],
+  ["FACTS", " Ask ", "facts", "ask"],
+  ["FACTS", "auto", "facts", "auto"],
+  ["READ_MIN_PAGES", " 5 ", "readMinPages", 5],
+  ["REASONING_HISTORY", " Latest ", "reasoningHistory", "latest"],
+  ["OLLAMA_TEMPERATURE", "0.3", "ollamaTemperature", 0.3],
+  ["OLLAMA_TEMPERATURE", "", "ollamaTemperature", undefined], // empty is unset
+  ["SKILLS_DIR", "  my-skills ", "skillsDir", "my-skills"],
 ];
 
-test("loadConfig: each switch parses as documented (a table: variable, value, field, expected)", () => {
-  for (const [name, value, field, expected] of SWITCHES) {
-    assert.deepEqual(withEnv({ [name]: value }, () => loadConfig()[field]), expected, `${name}=${value}`);
-  }
+test("settings: each value parses by the one grammar (a table: variable, value, field, expected)", () => {
+  for (const [name, value, field, expected] of VALUES) assert.deepEqual(configFrom({ [name]: value })[field], expected, `${name}=${value}`);
 });
 
-test("loadConfig: with nothing set, the defaults are the documented ones (skipped when a local .env exists: it would set them)", { skip: fs.existsSync(".env") }, () => {
-  const unset = Object.fromEntries([...new Set(SWITCHES.map(([n]) => n)), "PROVIDER", "OLLAMA_TEMPERATURE"].map((n) => [n, undefined]));
-  const c = withEnv(unset, () => loadConfig());
+test("settings: nothing set gives the documented defaults, and the engine's defaults are the same ones", () => {
+  const c = configFrom({});
   assert.deepEqual(
-    [c.provider, c.allowCloudFiles, c.figureFallback, c.pageRerank, c.statementTool, c.fileListFirst, c.readSearchFirst, c.calcShape, c.calcDisplay, c.calcRefuse, c.emptyReplyNudge, c.ratioGuidance],
-    ["ollama", false, "redact", false, false, true, false, "steps", "readable", true, true, false],
+    [c.provider, c.ollamaModel, c.allowCloudFiles, c.figureFallback, c.pageRerank, c.statementTool, c.fileListFirst, c.readSearchFirst, c.calcShape, c.calcDisplay, c.calcRefuse, c.emptyReplyNudge, c.ratioGuidance, c.facts, c.readMinPages, c.skillsDir, c.skillsDirExplicit, c.envFileFound],
+    ["ollama", "gemma4:12b", false, "redact", false, false, true, false, "steps", "readable", true, true, false, "off", 3, "skills", false, false],
   );
+  assert.deepEqual(DEFAULT_FEATURES, featuresOf(c));
 });
 
-test("loadConfig: an unknown PROVIDER is an error; the Anthropic provider sends no temperature", () => {
-  assert.throws(() => withEnv({ PROVIDER: "openai" }, () => loadConfig()), /PROVIDER must be "ollama" or "anthropic"/);
-  assert.equal(withEnv({ PROVIDER: "anthropic", OLLAMA_TEMPERATURE: "0.5" }, () => loadConfig().ollamaTemperature), undefined);
-  assert.equal(withEnv({ PROVIDER: "ollama", OLLAMA_TEMPERATURE: "0.5" }, () => loadConfig().ollamaTemperature), 0.5);
+test("settings: every bad value is named in one message, with the allowed values; nonsense is never taken as off", () => {
+  const bad = { STATEMENT_TOOL: "yes", FILE_LIST_FIRST: "no", ALLOW_CLOUD_FILES: "true", CALC_SHAPE: "other", PROVIDER: "openai", READ_MIN_PAGES: "6", OLLAMA_TEMPERATURE: "1e0", FACTS: "on", CONTEXT_TRIM_LINE: "2" };
+  assert.throws(
+    () => configFrom(bad),
+    (err: Error) => {
+      assert.match(err.message, /^9 settings are wrong:/);
+      for (const re of [/STATEMENT_TOOL must be on or off \(or 1 or 0\) \(got "yes"\)/, /FILE_LIST_FIRST must be on or off/, /ALLOW_CLOUD_FILES must be on or off/, /CALC_SHAPE must be "steps" or "expr"/, /PROVIDER must be "ollama" or "anthropic"/, /READ_MIN_PAGES must be a whole number from 0 to 5/, /OLLAMA_TEMPERATURE must be a number from 0 to 2/, /FACTS must be "off", "ask" or "auto"/, /CONTEXT_TRIM_LINE must be on or off/]) assert.match(err.message, re);
+      return true;
+    },
+  );
+  assert.throws(() => configFrom({ REASONING_HISTORY: "sometimes" }), /^Error: REASONING_HISTORY must be "drop", "latest" or "keep" \(got "sometimes"\)\.$/); // one problem: one plain line
+});
+
+test("settings: the environment wins over .env, .env over the default; --model wins over both; each value says where it came from", () => {
+  const dotenv = "STATEMENT_TOOL=on\nCALC_DISPLAY=exact\nOLLAMA_MODEL=qwen\n# a comment\nexport FACTS=\"ask\"\n";
+  const c = configFrom({ CALC_DISPLAY: "readable" }, dotenv);
+  assert.deepEqual([c.statementTool, c.calcDisplay, c.ollamaModel, c.facts, c.envFileFound], [true, "readable", "qwen3:14b", "ask", true]);
+  const source = (name: string) => c.settings.find((s) => s.name === name)?.source;
+  assert.deepEqual([source("STATEMENT_TOOL"), source("CALC_DISPLAY"), source("PAGE_RERANK")], [".env", "environment", "default"]);
+  const flagged = configFrom({ OLLAMA_MODEL: "qwen" }, undefined, { model: "gemma" });
+  assert.equal(flagged.ollamaModel, "gemma4:12b");
+  assert.deepEqual(settingsForAudit(flagged.settings).OLLAMA_MODEL, { value: "gemma4:12b", source: "command line" }); // the record names the model in use
+  assert.equal(configFrom({}, "﻿FACTS=ask\n").facts, "ask"); // a .env saved with a byte-order mark (Windows PowerShell) reads the same
+  assert.equal(configFrom({}, "SKILLS_DIR=mine\n").skillsDirExplicit, true);
+  assert.throws(() => configFrom({}, "STATEMENT_TOOL=yes\n"), /STATEMENT_TOOL must be on or off \(or 1 or 0\) \(got "yes" in \.env\)/);
+});
+
+test("settings: a key in .env that is no setting is an error (a typo is never ignored); unknown variables in the environment are not", () => {
+  assert.throws(() => configFrom({}, "STATMENT_TOOL=on\n"), /STATMENT_TOOL in \.env is not a HarFinX setting/);
+  assert.doesNotThrow(() => configFrom({ STATMENT_TOOL: "on", PATH: "x" }));
+  assert.doesNotThrow(() => configFrom({}, "ANTHROPIC_OAUTH_TOKEN=x\n")); // read (and refused by the Anthropic provider), not unknown
+  assert.equal(configFrom({ ANTHROPIC_AUTH_TOKEN: "  " }).subscriptionTokenSet, true); // even spaces count as set
+  assert.equal(configFrom({}).subscriptionTokenSet, false);
+});
+
+test("settings: what is shown and logged has no secret and no URL credentials; categories mark experiments and rollbacks", () => {
+  const c = configFrom({ ANTHROPIC_API_KEY: "sk-ant-api03-secret", OLLAMA_BASE_URL: "http://user:pw@localhost:11434/v1" });
+  const audit = settingsForAudit(c.settings);
+  assert.deepEqual(audit.ANTHROPIC_API_KEY, { value: "set", source: "environment" });
+  assert.deepEqual(audit.OLLAMA_BASE_URL, { value: "http://localhost:11434/v1", source: "environment" });
+  assert.equal(settingsForAudit(configFrom({}).settings).ANTHROPIC_API_KEY.value, "not set");
+  const listing = settingsListing(c.settings).join("\n");
+  assert.doesNotMatch(listing + JSON.stringify(audit), /secret|pw@/);
+  assert.match(listing, /STATEMENT_TOOL +off +\(default, experiment\)/);
+  assert.match(listing, /CALC_REFUSE +on +\(default, rollback\)/);
+  assert.match(listing, /READ_MIN_PAGES +3 +\(default\)/);
+  assert.equal(c.settings.filter((s) => s.category === "experiment").length, 6);
+  assert.equal(c.settings.filter((s) => s.category === "rollback").length, 4);
+});
+
+test(".env.example names every setting, and each value written there is the setting's default", () => {
+  const text = fs.readFileSync(".env.example", "utf8");
+  assert.doesNotThrow(() => configFrom({}, text)); // the file loads as a .env exactly as copied
+  const uncommented = text.replace(/^#\s*(?=[A-Z][A-Z0-9_]+=)/gm, "").replace(/\s+#.*$/gm, "");
+  assert.doesNotThrow(() => configFrom({}, uncommented)); // and every value in it is valid, the CONTEXT_* examples included
+  const written = new Map([...text.matchAll(/^#?\s*([A-Z][A-Z0-9_]+)=([^\s#]*)/gm)].map((m) => [m[1], m[2]]));
+  const defaults = configFrom({});
+  for (const s of defaults.settings) {
+    assert.ok(written.has(s.name), `${s.name} is not in .env.example`);
+    const value = written.get(s.name)!;
+    if (value === "" || s.name === "ANTHROPIC_API_KEY" || s.shown === "(not set)") continue; // an empty line means unset; a setting with no single default (the CONTEXT_* knobs follow the level) is only named
+    const parsed = configFrom({ [s.name]: value }).settings.find((x) => x.name === s.name)!;
+    assert.equal(parsed.shown, s.shown, `${s.name}=${value} in .env.example is not its default (${s.shown})`);
+  }
 });

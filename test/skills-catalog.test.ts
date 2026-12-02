@@ -281,17 +281,8 @@ test("the dummy skill in test/fixtures/skills loads cleanly and holds no number 
 // ---- configuration -----------------------------------------------------------------------------------
 
 test("config: SKILLS_DIR defaults to skills and is marked explicit only when it was set", async () => {
-  const { loadConfig } = await import("../src/config.ts");
-  const saved = process.env.SKILLS_DIR;
-  try {
-    delete process.env.SKILLS_DIR;
-    assert.deepEqual([loadConfig().skillsDir, loadConfig().skillsDirExplicit], ["skills", false]);
-    process.env.SKILLS_DIR = "  my-skills ";
-    assert.deepEqual([loadConfig().skillsDir, loadConfig().skillsDirExplicit], ["my-skills", true]);
-    process.env.SKILLS_DIR = "off";
-    assert.equal(loadConfig().skillsDir, "off");
-  } finally {
-    if (saved === undefined) delete process.env.SKILLS_DIR;
-    else process.env.SKILLS_DIR = saved;
-  }
+  const { configFrom } = await import("../src/config.ts");
+  assert.deepEqual([configFrom({}).skillsDir, configFrom({}).skillsDirExplicit], ["skills", false]);
+  assert.deepEqual([configFrom({ SKILLS_DIR: "  my-skills " }).skillsDir, configFrom({ SKILLS_DIR: "  my-skills " }).skillsDirExplicit], ["my-skills", true]);
+  assert.equal(configFrom({ SKILLS_DIR: "off" }).skillsDir, "off");
 });

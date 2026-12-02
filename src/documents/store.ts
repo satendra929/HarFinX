@@ -13,6 +13,8 @@ export interface DocStore {
   pdf(rel: string, signal?: AbortSignal): Promise<ParsedPdf>;
   /** Which filing a PDF is, read from its first pages; undefined when the file cannot be read or its cover is not clear. Path errors are thrown. */
   cover(rel: string, signal?: AbortSignal): Promise<FileIdentity | undefined>;
+  /** The SHA-256 of the file's bytes as they are now (hex). Path errors are thrown. */
+  sha256(rel: string, signal?: AbortSignal): Promise<string>;
 }
 
 /** A cover look has little to read: a short time limit and a small heap, so a bad file costs seconds, not minutes. */
@@ -58,6 +60,9 @@ export function createDocStore(
         found.then(() => signal?.aborted && covers.delete(key)); // a look cut short (by the user or the time budget) says nothing about the file
       }
       return found;
+    },
+    async sha256(rel, signal) {
+      return (await hashOf(rel, signal)).key;
     },
   };
 }

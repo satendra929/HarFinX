@@ -10,6 +10,7 @@
 - **Filings.** Ask questions about PDF filings and reports (10-K, 10-Q, earnings releases). The agent finds the right pages, reads them, and cites the file and page. Text-based PDFs only; Excel and HTML filings are not supported yet.
 - **Exact arithmetic.** The model never does maths itself. A decimal calculator does it, on numbers copied from your file, with standard definitions for common measures such as margins, liquidity and leverage ratios, growth rates and free cash flow.
 - **Traceable figures.** Every figure in an answer should be a quote from a page the model read, a calculator result, or a number from your question. Each is marked with a citation that shows where it came from.
+- **Saved facts (optional).** With `FACTS=ask` or `FACTS=auto`, the figures an answer cites from a table in a filing can be kept, with the company, period, row and page, and your own notes with `/remember`. In a later chat the model can look them up; each saved figure is checked again on its page and cited to it, and one whose file has changed is not used. Stored in the workspace's `.harfinx/` folder (the only place the harness writes there, and only with `FACTS` on); the harness sends it nowhere.
 - **Optional skills.** You can add your own procedures as plain Markdown files (the open Agent Skills format), for example how you like two filings compared. The model loads one only when the task matches. Skills contain instructions only: no code, no extra tools, and they cannot change any safety rule.
 - **Safe by default.** One fixed read-only workspace folder, limits on every question, no file access for cloud models, and a local audit log of every session.
 
@@ -51,7 +52,7 @@ npm test                                        # tests (no model needed)
 npm run typecheck
 ```
 
-In chat, `/model` lists or switches the model, `/files` lists the workspace, `/skills` lists loaded skills, `/formulas` lists the calculator's formulas, `/context` shows how much of the earlier conversation the model sees, `/new` clears the conversation, and `exit` quits. Ctrl+C stops a running answer. Settings live in `.env`; every option is explained in `.env.example`.
+In chat, `/model` lists or switches the model, `/files` lists the workspace, `/skills` lists loaded skills, `/formulas` lists the calculator's formulas, `/facts` and `/remember` show and save facts (when `FACTS` is on), `/context` shows how much of the earlier conversation the model sees, `/settings` lists every setting and where it came from, `/new` clears the conversation, and `exit` quits. Ctrl+C stops a running answer. Settings live in `.env`; every option is explained in `.env.example`.
 
 ## Choosing a model
 
@@ -67,7 +68,7 @@ Two models have short names: `gemma` (the default) and `qwen`. Any installed Oll
 
 ## Safety and privacy
 
-- **One folder.** Only the workspace folder (default `workspace/`) is readable, fixed at startup and never chosen by the model.
+- **One folder.** Only the workspace folder (default `workspace/`) is readable, fixed at startup and never chosen by the model. With `FACTS` on, the harness also writes its saved facts to `.harfinx/` in it, which the file tools never read.
 - **Limits per question.** A cap on tool calls and on how much text is read. At a limit the model is asked to answer from what it has; if it keeps asking for more, the question is stopped.
 - **Untrusted file contents.** Text inside a file is treated as data, not instructions.
 - **Chat memory.** In a long chat the model sees a shortened view of earlier turns. Your full conversation and the audit log are never shortened.

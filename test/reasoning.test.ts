@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { REASONING_HISTORY, reasoningProfile } from "../src/reasoning.ts";
-import { loadConfig } from "../src/config.ts";
+import { configFrom } from "../src/config.ts";
 
 test("profiles: Ollama drops earlier reasoning and has a thinking-off switch; Anthropic keeps it and has none", () => {
   const o = reasoningProfile("ollama");
@@ -22,16 +22,7 @@ test("the history policy can be overridden only where the provider allows it", (
 });
 
 test("REASONING_HISTORY in the environment is validated; unset means the profile default", () => {
-  const saved = process.env.REASONING_HISTORY;
-  try {
-    delete process.env.REASONING_HISTORY;
-    assert.equal(loadConfig().reasoningHistory, undefined);
-    process.env.REASONING_HISTORY = " Latest ";
-    assert.equal(loadConfig().reasoningHistory, "latest");
-    process.env.REASONING_HISTORY = "sometimes";
-    assert.throws(() => loadConfig(), /REASONING_HISTORY must be "drop", "latest" or "keep"/);
-  } finally {
-    if (saved === undefined) delete process.env.REASONING_HISTORY;
-    else process.env.REASONING_HISTORY = saved;
-  }
+  assert.equal(configFrom({}).reasoningHistory, undefined);
+  assert.equal(configFrom({ REASONING_HISTORY: " Latest " }).reasoningHistory, "latest");
+  assert.throws(() => configFrom({ REASONING_HISTORY: "sometimes" }), /REASONING_HISTORY must be "drop", "latest" or "keep"/);
 });

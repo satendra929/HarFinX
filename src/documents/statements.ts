@@ -125,17 +125,33 @@ function rowsOf(lines: readonly string[], from: number, nColumns: number): Row[]
 }
 
 export function statementPage(id: StatementId, page: number, text: string, carried?: Column[]): StatementPage {
-  const lines = pageLines(text);
+  const { headingLine: _, ...table } = tableOf(pageLines(text), carried);
+  return { id, page, ...table };
+}
+
+const isHeadingLine = (l: string): boolean => cellsOf(l).filter((c) => COLUMN_CELL.test(c)).length >= 2;
+
+/** The nearest line above `row` with two or more year or date cells: the heading the row is read under. -1 when there is none. */
+export function headingLineAbove(lines: readonly string[], row: number): number {
+  for (let i = Math.min(row, lines.length) - 1; i >= 0; i--) if (isHeadingLine(lines[i])) return i;
+  return -1;
+}
+
+/**
+ * The table of any page's lines (`pageLines`): units, period, columns and rows, read the way the statements are. `headingLine`
+ * is the line the columns were read from (-1 when none): a row under another heading line belongs to another table.
+ */
+export function tableOf(lines: string[], carried?: Column[]): Omit<StatementPage, "id" | "page"> & { headingLine: number } {
   const firstRow = Math.max(0, lines.findIndex(isDataLine));
   const head = nearestHeader(lines, firstRow);
   // The heading line: the first line above the first data row with two or more year or date cells. (nearestHeader reads
   // "June 30,  |  2023  |  2022" as a data row, so the statements find their own.)
-  const yearLine = lines.findIndex((l, i) => i < firstRow && cellsOf(l).filter((c) => COLUMN_CELL.test(c)).length >= 2);
+  const yearLine = lines.findIndex((l, i) => i < firstRow && isHeadingLine(l));
   let columns = yearLine >= 0 ? columnsOf(lines, yearLine) : [];
   if (columns.length === 0 && carried) columns = carried; // a continuation page prints no heading
   const from = yearLine >= 0 ? yearLine + 1 : firstRow;
   const units = head.units === undefined ? undefined : cellsOf(head.units)[0];
-  return { id, page, lines, ...(units ? { units } : {}), ...(head.period ? { period: head.period } : {}), columns, rows: rowsOf(lines, from, columns.length) };
+  return { lines, ...(units ? { units } : {}), ...(head.period ? { period: head.period } : {}), columns, rows: rowsOf(lines, from, columns.length), headingLine: yearLine };
 }
 
 /** Every page of the three primary statements the outline found, in page order. */

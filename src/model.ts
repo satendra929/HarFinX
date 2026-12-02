@@ -1,14 +1,15 @@
 // The single place where a model provider is chosen.
 // To add a provider: add one case in createModelFor().
-import { createModels, createProvider, envApiKeyAuth, type Model } from "@earendil-works/pi-ai";
+import { createModels, createProvider, type Model } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models";
 import type { Config } from "./config.ts";
 
 // Hard constraint: Claude is used ONLY through a Console API key, never a Pro/Max subscription.
+// The variables are read in src/config.ts (environment and .env alike); nothing here reads the environment.
 function assertNoSubscriptionAuth(cfg: Config): void {
-  if (process.env.ANTHROPIC_OAUTH_TOKEN || process.env.ANTHROPIC_AUTH_TOKEN) {
+  if (cfg.subscriptionTokenSet) {
     throw new Error(
       "ANTHROPIC_OAUTH_TOKEN / ANTHROPIC_AUTH_TOKEN is set. Subscription tokens are not allowed. " +
         "Unset them and use a Console API key in ANTHROPIC_API_KEY.",
@@ -67,7 +68,7 @@ export function createModelFor(cfg: Config): { models: ReturnType<typeof createM
       models.setProvider(
         createProvider({
           id: "anthropic",
-          auth: { apiKey: envApiKeyAuth("Anthropic API key", ["ANTHROPIC_API_KEY"]) },
+          auth: { apiKey: { name: "Anthropic API key", resolve: async () => ({ auth: { apiKey: cfg.anthropicApiKey } }) } }, // the key from the settings (environment or .env), checked above
           models: Object.values(ANTHROPIC_MODELS),
           api: anthropicMessagesApi(),
         }),

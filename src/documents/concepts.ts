@@ -61,6 +61,24 @@ export interface Candidate {
   tier: number;
 }
 
+/** The tier of the concept a row's label fits (0 is the best), or -1. A concept with a context also needs it above the row, or "per share" in the label. */
+export function tierOf(def: ConceptDef, row: Pick<Row, "label" | "context">): number {
+  const label = normLabel(row.label);
+  const tier = def.tiers.findIndex((t) => t.some((re) => re.test(label)));
+  if (tier < 0 || (def.context && !(row.context && def.context.test(row.context)) && !/per (?:common )?share|eps/.test(label))) return -1;
+  return tier;
+}
+
+/** The concept a row is, whatever statement it is on: the one whose best-fitting tier is best (the first of a tie). */
+export function conceptOfRow(row: Pick<Row, "label" | "context">): string | undefined {
+  let best: { id: string; tier: number } | undefined;
+  for (const def of CONCEPTS) {
+    const tier = tierOf(def, row);
+    if (tier >= 0 && (!best || tier < best.tier)) best = { id: def.id, tier };
+  }
+  return best?.id;
+}
+
 /** Rows of the concept's statement whose labels fit its best tier, over all pages of that statement. */
 export function candidatesFor(def: ConceptDef, pages: readonly StatementPage[]): { found: Candidate[]; misaligned: number } {
   let misaligned = 0;
@@ -68,10 +86,8 @@ export function candidatesFor(def: ConceptDef, pages: readonly StatementPage[]):
   for (const page of pages) {
     if (page.id !== def.statement) continue;
     for (const row of page.rows) {
-      const label = normLabel(row.label);
-      const tier = def.tiers.findIndex((t) => t.some((re) => re.test(label)));
+      const tier = tierOf(def, row);
       if (tier < 0) continue;
-      if (def.context && !(row.context && def.context.test(row.context)) && !/per (?:common )?share|eps/.test(label)) continue;
       if (!row.aligned) {
         misaligned++;
         continue;

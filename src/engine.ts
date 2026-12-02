@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { FORMULA_REPORT } from "./calc/functions.ts";
 import { Agent, type StreamFn } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
-import type { Config } from "./config.ts";
+import { DEFAULT_FEATURES, type Config, type Features } from "./config.ts";
 import type { Workspace } from "./workspace.ts";
 import { cleanForTerminal, createGuard, DEFAULT_LIMITS } from "./guard.ts";
 import { callKey } from "./callKey.ts";
@@ -48,6 +48,9 @@ import { describeContext, makeContextView, trimLine } from "./context.ts";
 import { CONTEXT_MODES, resolveContext, type ContextMode } from "./contextSettings.ts";
 import { contextMismatchWarning } from "./ollamaContext.ts";
 import { budgetNote, callLimitMessage, emptyAnswerHint, loopMessage, oneLine, outlineResultLine, searchResultLine, toolLine } from "./feedback.ts";
+import type { FactsMode, FactStore } from "./facts/store.ts";
+import { createFactsSession, FACTS_OFF } from "./facts/session.ts";
+import { recallTool } from "./tools/recall.ts";
 
 const FILE_TOOLS = new Set(["outline", "search", "read_page", "read_file", "get_line_item"]);
 
@@ -97,6 +100,11 @@ export const RATIO_PROMPT =
   "Work a ratio out from the printed lines with the calculator; for a name you do not know, state the nearest standard definition as an assumption; say a ratio is not meaningful only when its inputs are missing or do not apply to this kind of company. ";
 const NEVER_ARITHMETIC = "Never do arithmetic yourself:";
 
+/** Added to the system prompt when the saved facts are offered (FACTS=ask or auto, and the workspace has some): `recall` first for a company the question names. No digits. */
+export const RECALL_PROMPT =
+  "Facts and notes saved in earlier chats can be looked up with recall: when the question names a company or period that may have been looked at before, call recall first. A saved fact comes back as the row printed on its page, checked again, and may be quoted like a page you read; a note is the user's own words, not a source. ";
+const FILE_SENTENCE = "If the user has not named the file,";
+
 const PDF_SENTENCE = "For a PDF (a filing or report), find";
 
 /** `added` put into `prompt` right before or right after `anchor`, which must be in it exactly once (no blind string replace). */
@@ -107,11 +115,20 @@ function insertAt(prompt: string, anchor: string, added: string, where: "before"
   return prompt.slice(0, cut) + added + prompt.slice(cut);
 }
 
-export function systemPromptFor(statementTool: boolean, skills = false, ratioGuidance = false): string {
+/** The prompt switches; each one off leaves the prompt exactly as it is without it. */
+export interface PromptParts {
+  statementTool?: boolean;
+  skills?: boolean;
+  ratioGuidance?: boolean;
+  recall?: boolean;
+}
+
+export function systemPromptFor(parts: PromptParts = {}): string {
   let prompt = SYSTEM_PROMPT;
-  if (statementTool) prompt = insertAt(prompt, PDF_SENTENCE, STATEMENT_PROMPT, "before", "the statement sentence");
-  if (skills) prompt = insertAt(prompt, UNTRUSTED, SKILLS_PROMPT, "after", "the skills sentence");
-  if (ratioGuidance) prompt = insertAt(prompt, NEVER_ARITHMETIC, RATIO_PROMPT, "before", "the ratio sentences");
+  if (parts.statementTool) prompt = insertAt(prompt, PDF_SENTENCE, STATEMENT_PROMPT, "before", "the statement sentence");
+  if (parts.skills) prompt = insertAt(prompt, UNTRUSTED, SKILLS_PROMPT, "after", "the skills sentence");
+  if (parts.ratioGuidance) prompt = insertAt(prompt, NEVER_ARITHMETIC, RATIO_PROMPT, "before", "the ratio sentences");
+  if (parts.recall) prompt = insertAt(prompt, FILE_SENTENCE, RECALL_PROMPT, "before", "the recall sentence");
   return prompt;
 }
 
@@ -142,15 +159,8 @@ export interface EngineOptions {
   workspace: Workspace;
   audit: Pick<AuditLog, "write">;
   filesEnabled: boolean;
-  calcShape: Config["calcShape"];
-  /** How a plain calculator step with no dp is shown (CALC_DISPLAY; default readable). */
-  calcDisplay?: Config["calcDisplay"];
-  /** A calculator call with a number that is not printed on a page read, not in the question and not an earlier result is refused (default on; CALC_REFUSE=off). */
-  calcRefuse?: boolean;
-  /** Two sentences about ratios of a flow to a balance are added to the system prompt (RATIO_GUIDANCE=on; default off until measured). */
-  ratioGuidance?: boolean;
-  /** The retry of an empty reply sends the fixed nudge (default on; EMPTY_REPLY_NUDGE=off). Only for a model with no thinking-off switch. */
-  emptyReplyNudge?: boolean;
+  /** The switches that change what happens to a question (src/config.ts `Features`, documented on `Config`); any left out take the settings' defaults. */
+  features?: Partial<Features>;
   context: Config["context"];
   /** The PDF store; tests pass one with a fake parser. */
   docs?: DocStore;
@@ -160,20 +170,12 @@ export interface EngineOptions {
   links: boolean;
   /** Asks the model server which window it loaded; checked once per model after the first answer. Undefined: no check. */
   serverContext?: (modelId: string) => Promise<number | undefined>;
-  /** Put the workspace's file list in the first message of a conversation when it has at most FILE_LIST_MAX files (default on). */
-  fileListFirst?: boolean;
-  /** What happens to a figure that cannot be cited after the one repair: `redact` (default) leaves its sentence out, `warn` shows the answer with a warning line. */
-  figureFallback?: "redact" | "warn";
-  /** The get_line_item tool and its prompt sentence (default off; STATEMENT_TOOL=on in .env or the environment). */
-  statementTool?: boolean;
-  /** The read check (src/readcheck.ts): an answer built on fewer distinct pages than this gets one message naming the next listed pages before it is shown. 0 (default here) is off; READ_MIN_PAGES sets it in the CLI. */
-  readMinPages?: number;
-  /** The read check also covers an answer given with no search at all (default off; READ_SEARCH_FIRST=on): the model is asked to search first. */
-  readSearchFirst?: boolean;
   /** The page scorer for `search` (PAGE_RERANK=on, src/pageScorer.ts). Undefined (default): `search` is exactly as it always was. */
   pageRerank?: PageScoring;
   /** What was found in the skills folder at startup (src/skills/catalog.ts). Offered to the model only when file tools are on and there is a valid skill; without either, the prompt and the tools are exactly what they were before skills. */
   skills?: SkillCatalog;
+  /** The saved facts of the workspace (src/facts/store.ts; FACTS=ask or auto). Undefined (FACTS=off): no tool, no prompt change, nothing read or written. */
+  facts?: { mode: FactsMode; store: FactStore };
   /** Extra fields for the session_start record (harness version, node, provider, workspace, ...). */
   sessionStart?: Record<string, unknown>;
 }
@@ -197,6 +199,10 @@ export interface Engine {
   filesCommand(): Promise<void>;
   /** /skills: the skills that were loaded, with their hashes, and the ones that were not and why. */
   skillsCommand(): void;
+  /** /facts [save [n|all] | forget <id>]: the saved facts, the ones waiting to be saved, and saving or forgetting them. */
+  factsCommand(arg: string): void;
+  /** /remember <text>: saves the user's own words as a note. */
+  rememberCommand(text: string): void;
   /** /model: continues the conversation with another model (the caller has built it and its stream function). */
   useModel(model: Model<any>, modelId: string, reasoning: ReasoningProfile): void;
 }
@@ -207,6 +213,10 @@ export function createEngine(opts: EngineOptions): Engine {
   let model = opts.model;
   let modelId = opts.modelId;
   let reasoning = opts.reasoning;
+  // The switches in force: the ones given, else the settings' defaults (one set, src/config.ts). Those that need file access, or
+  // the read check, are off without it.
+  const given: Features = { ...DEFAULT_FEATURES, ...(Object.fromEntries(Object.entries(opts.features ?? {}).filter(([, v]) => v !== undefined)) as Partial<Features>) };
+  const f: Features = { ...given, statementTool: given.statementTool && opts.filesEnabled, fileListFirst: given.fileListFirst && opts.filesEnabled, readSearchFirst: given.readSearchFirst && given.readMinPages > 0 };
 
   let auditError: string | undefined;
   let userAborted = false;
@@ -258,7 +268,7 @@ export function createEngine(opts: EngineOptions): Engine {
   let printedText = false; // answer or partial text was printed this question
   let printedAny = false; // anything the model wrote (including its reasoning shown as a last resort) was printed this question
   let writingShown = false; // the "writing..." line was printed for the current reply
-  const fallbackMode = opts.figureFallback ?? "redact";
+  const fallbackMode = f.figureFallback;
   let pendingAnswer = ""; // the last answer reply, held until the gate has looked at it (src/gate.ts)
   let settled = false; // an answer was gated and shown (or withheld) this question
   let repairing = false; // the second try is running: a cut-off reply of it is not shown (the first answer stands)
@@ -312,13 +322,17 @@ export function createEngine(opts: EngineOptions): Engine {
   // Skills (src/skills/): offered like file text, so only when file tools are on, and only when there is a valid skill. Otherwise nothing changes.
   const skillCatalog = opts.skills ?? EMPTY_CATALOG;
   const skillsOn = opts.filesEnabled && skillCatalog.skills.length > 0;
+  // Saved facts (src/facts/): `recall` is offered when the workspace already has some, decided once here like every tool.
+  const facts = opts.filesEnabled ? opts.facts : undefined;
+  const recallOn = !!facts && facts.store.size() > 0;
+  const factsSession = facts ? createFactsSession({ ...facts, docs, chat: opts.chat, recallOn, record }) : undefined;
   const baseTools = [
     ...(opts.filesEnabled
       ? [
           listFilesTool(workspace, docs),
           readFileTool(workspace),
           outlineTool(docs),
-          ...(opts.statementTool === true ? [lineItemTool(docs, visits)] : []),
+          ...(f.statementTool ? [lineItemTool(docs, visits)] : []),
           searchTool(
             docs,
             visits,
@@ -326,9 +340,10 @@ export function createEngine(opts: EngineOptions): Engine {
             opts.pageRerank ? { scorer: opts.pageRerank, question: () => currentQuestion, onEvent: (type, data) => record(type, data), note: (line) => out.line(dim(line)) } : undefined,
           ),
           readPageTool(docs, undefined, visits),
+          ...(recallOn ? [recallTool(facts!.store, docs, visits)] : []),
         ]
       : []),
-    calculateTool(ledger, opts.calcShape, { display: opts.calcDisplay, refuseUntraced: opts.calcRefuse === false ? false : () => !guard.blocked && guard.calls < DEFAULT_LIMITS.maxCallsPerRun }),
+    calculateTool(ledger, f.calcShape, { display: f.calcDisplay, refuseUntraced: f.calcRefuse ? () => !guard.blocked && guard.calls < DEFAULT_LIMITS.maxCallsPerRun : false }),
   ];
   // With skills on, no other tool may hand the model text that imitates a skill's wrapper (the model may not be shown which tool a result came from).
   const tools = skillsOn ? [...baseTools.map((t) => withoutSkillMarkup(t)), readSkillTool(skillCatalog.skills)] : baseTools;
@@ -344,7 +359,7 @@ export function createEngine(opts: EngineOptions): Engine {
     onReport: (r) => record(r.error ? "context_error" : "context_compacted", r as unknown as Record<string, unknown>),
   });
 
-  const systemPrompt = systemPromptFor(opts.statementTool === true && opts.filesEnabled, skillsOn, opts.ratioGuidance === true);
+  const systemPrompt = systemPromptFor({ statementTool: f.statementTool, skills: skillsOn, ratioGuidance: f.ratioGuidance, recall: recallOn });
   const agent = new Agent({
     initialState: { systemPrompt, model, tools },
     transformContext: view.transform,
@@ -363,22 +378,13 @@ export function createEngine(opts: EngineOptions): Engine {
     contextWindow: model.contextWindow,
     sampling: model.samplingParams ?? null, // null: the model's own defaults
     filesEnabled: opts.filesEnabled,
-    calcShape: opts.calcShape,
-    calcDisplay: opts.calcDisplay ?? "readable",
-    calcRefuse: opts.calcRefuse !== false,
-    ratioGuidance: opts.ratioGuidance === true,
-    emptyReplyNudge: opts.emptyReplyNudge !== false,
-    // The other switches that change what happens to a question, as this engine runs them (its defaults, not the CLI's, when one is not passed).
-    statementTool: opts.statementTool === true && opts.filesEnabled,
-    figureFallback: fallbackMode,
-    readMinPages: opts.readMinPages ?? 0,
-    readSearchFirst: opts.readSearchFirst === true && (opts.readMinPages ?? 0) > 0, // it is part of the read check: nothing without it
-    fileListFirst: opts.fileListFirst !== false && opts.filesEnabled,
+    features: f, // the switches that change what happens to a question, as this engine runs them
     reasoning: { history: reasoning.history, thinkingOffSwitch: reasoning.thinkingOff ?? null },
     tools: tools.map((t) => t.name),
     // The formulas in force (formulas.json): the file's version and hash, the active and switched-off names, and any entry skipped with its reason.
     formulas: { version: FORMULA_REPORT.version, sha256: FORMULA_REPORT.sha256, active: FORMULA_REPORT.active, inactive: FORMULA_REPORT.inactive, skipped: FORMULA_REPORT.skipped },
     ...(opts.pageRerank ? { pageRerank: { depth: RERANK_DEPTH, chars: RERANK_CHARS } } : {}),
+    ...(facts ? { facts: { mode: facts.mode, file: facts.store.file, facts: facts.store.facts().length, notes: facts.store.notes().length, skipped: facts.store.skipped, recall: recallOn } } : {}),
     // Tool descriptions are part of every model call, so the catalog text is recorded: with the system prompt, the tools and the messages the log rebuilds each call.
     ...(opts.skills
       ? {
@@ -482,6 +488,11 @@ export function createEngine(opts: EngineOptions): Engine {
         const msg = (e.result?.content as { type: string; text?: string }[] | undefined)?.find((b) => b.type === "text")?.text;
         if (typeof msg === "string" && msg.startsWith("Not calculated:")) record("calc_refused", { toolCallId: e.toolCallId, text: msg });
       }
+      if (e.toolName === "recall" && !e.isError) {
+        const d = (e.result?.details ?? {}) as { entities?: unknown };
+        record("recall", { ...d }); // what was asked, which facts were checked on their pages and used, which were not
+        if (Array.isArray(d.entities)) factsSession?.recalled(d.entities.filter((x): x is string => typeof x === "string")); // a note saved later is for them too
+      }
       if (e.toolName === "read_skill" && !e.isError) {
         const d = (e.result?.details ?? {}) as Record<string, unknown>; // which skill text the model was given: its hash and the hash of the exact result
         record("skill_read", { name: d.name, sha256: d.sha256, resultSha256: d.resultSha256, chars: d.chars });
@@ -584,14 +595,14 @@ export function createEngine(opts: EngineOptions): Engine {
     // The read check (src/readcheck.ts): an answer built on fewer pages than READ_MIN_PAGES gets ONE message naming the next
     // listed pages, before the figure gate looks at it. A second try that fails leaves the conversation; the first answer stands.
     let readNudged = false;
-    const minPages = opts.readMinPages ?? 0;
+    const minPages = f.readMinPages;
     if (minPages > 0 && !halted && !auditError && !userAborted && !guard.blocked && answer.trim() && !isShortAnswer(answerShape(answer))) {
       const room = DEFAULT_LIMITS.maxCallsPerRun - guard.calls; // the nudge may not push the question past its call limit
       // A search listed pages that were not opened: name them. No search ran at all (the model read a page by number, or answered
       // from the conversation) and the conversation is about a file: ask for a search first (it needs a call for the search and one to read).
       const thin = room > 0 ? visits.thin(minPages, room) : undefined;
       const looked = lastFile ? visits.looked(lastFile) : 0;
-      const searchFirst = opts.readSearchFirst === true && !thin && !visits.searched() && lastFile !== undefined && room >= 2 && looked < minPages ? { file: lastFile, looked } : undefined;
+      const searchFirst = f.readSearchFirst && !thin && !visits.searched() && lastFile !== undefined && room >= 2 && looked < minPages ? { file: lastFile, looked } : undefined;
       const target = thin ?? searchFirst;
       if (target) {
         const message = thin ? readMessage(thin.file, thin.looked, thin.missing) : searchMessage(searchFirst!.file, searchFirst!.looked, minPages);
@@ -709,7 +720,7 @@ export function createEngine(opts: EngineOptions): Engine {
     // A small workspace's file list goes with the first question, so the model does not spend a reply on list_files.
     // (The user's own text stays what the checks and the ledger see; the names are data, not instructions.)
     let promptText = text;
-    if (!listingSent && opts.fileListFirst !== false && opts.filesEnabled) {
+    if (!listingSent && f.fileListFirst) {
       listingSent = true;
       const { files, truncated } = workspace.list({ maxEntries: FILE_LIST_MAX + 1 });
       if (files.length > 0 && files.length <= FILE_LIST_MAX && !truncated) {
@@ -741,7 +752,7 @@ export function createEngine(opts: EngineOptions): Engine {
       say: (line) => out.note(dim(line)),
       showReasoning: (t) => emitModelText(t, "reasoning"),
       noAnswerHint: () => emptyAnswerHint(guard.calls, DEFAULT_LIMITS.maxCallsPerRun),
-      ...(opts.emptyReplyNudge !== false ? { emptyNudge: EMPTY_REPLY_NUDGE } : {}),
+      ...(f.emptyReplyNudge ? { emptyNudge: EMPTY_REPLY_NUDGE } : {}),
     });
     // A reply that ended without its last event (a failed stream): the text held so far is shown as it is.
     const leftover = hold.take();
@@ -820,6 +831,16 @@ export function createEngine(opts: EngineOptions): Engine {
       } catch (err) {
         record("period_units_error", { error: err instanceof Error ? err.message : String(err) });
       }
+      // Saved facts (src/facts/): the figures just shown with a citation become facts of their filings. Never changes the answer.
+      if (factsSession) {
+        try {
+          const line = await factsSession.collect(refs.decisions);
+          if (line) foot(dim(cleanForTerminal(line)));
+        } catch (err) {
+          record("facts_error", { stage: "collect", error: err instanceof Error ? err.message : String(err) });
+          foot(dim("[facts] the facts of this answer could not be saved"));
+        }
+      }
     } else if (!auditError && printedText) {
       // The answer was cut short (Ctrl+C, a limit, a loop or an error): some text was shown, so say that it was not checked.
       foot(dim("[the answer is incomplete]"));
@@ -867,6 +888,17 @@ export function createEngine(opts: EngineOptions): Engine {
       return false;
     }
     return true;
+  }
+
+  // /facts and /remember (src/facts/session.ts); with FACTS off they say how to turn it on.
+  const factsSay = (line: string) => out.line(dim(cleanForTerminal(line)));
+  function factsCommand(arg: string): void {
+    if (factsSession) factsSession.command(arg, factsSay);
+    else factsSay(FACTS_OFF);
+  }
+  function rememberCommand(text: string): void {
+    if (factsSession) factsSession.remember(text, factsSay);
+    else factsSay(FACTS_OFF);
   }
 
   /** The token usage of the latest assistant reply that reports one (the context meter and /context). */
@@ -925,6 +957,7 @@ export function createEngine(opts: EngineOptions): Engine {
       lastFile = undefined;
       listingSent = false;
       calcCalls = 0;
+      factsSession?.reset();
       agent.reset();
       ledger.reset();
       visits.reset();
@@ -933,6 +966,8 @@ export function createEngine(opts: EngineOptions): Engine {
     },
     contextCommand,
     filesCommand,
+    factsCommand,
+    rememberCommand,
     skillsCommand() {
       record("skills_command", { loaded: skillCatalog.skills.length, rejected: skillCatalog.rejected.length, offered: skillsOn });
       for (const l of skillsListing(skillCatalog, opts.filesEnabled)) out.line(dim(l));
