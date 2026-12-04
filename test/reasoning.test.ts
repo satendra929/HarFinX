@@ -12,6 +12,14 @@ test("profiles: Ollama drops earlier reasoning and has a thinking-off switch; An
   assert.equal(a.thinkingOff, undefined);
 });
 
+test("Bedrock: no thinking-off switch (the model always reasons; a reasoning effort of none is an error there), history adjustable", () => {
+  const b = reasoningProfile("bedrock");
+  assert.equal(b.thinkingOff, undefined);
+  assert.equal(b.historyAdjustable, true);
+  assert.equal(b.history, "drop"); // the route returns no reasoning text, so none is sent back
+  assert.equal(reasoningProfile("bedrock", "keep").history, "keep");
+});
+
 test("the history policy can be overridden only where the provider allows it", () => {
   for (const h of REASONING_HISTORY) assert.equal(reasoningProfile("ollama", h).history, h);
   assert.deepEqual(reasoningProfile("ollama", "keep").thinkingOff, { reasoning_effort: "none" }); // the switch survives an override

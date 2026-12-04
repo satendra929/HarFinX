@@ -61,7 +61,7 @@ test("settings: nothing set gives the documented defaults, and the engine's defa
   const c = configFrom({});
   assert.deepEqual(
     [c.provider, c.ollamaModel, c.allowCloudFiles, c.figureFallback, c.pageRerank, c.statementTool, c.fileListFirst, c.readSearchFirst, c.calcShape, c.calcDisplay, c.calcRefuse, c.emptyReplyNudge, c.ratioGuidance, c.facts, c.readMinPages, c.skillsDir, c.skillsDirExplicit, c.envFileFound],
-    ["ollama", "gemma4:12b", false, "redact", false, false, true, false, "steps", "readable", true, true, false, "off", 3, "skills", false, false],
+    ["ollama", "gemma4:12b", true, "redact", false, false, true, false, "steps", "readable", true, true, false, "off", 3, "skills", false, false],
   );
   assert.deepEqual(DEFAULT_FEATURES, featuresOf(c));
 });
@@ -72,7 +72,7 @@ test("settings: every bad value is named in one message, with the allowed values
     () => configFrom(bad),
     (err: Error) => {
       assert.match(err.message, /^9 settings are wrong:/);
-      for (const re of [/STATEMENT_TOOL must be on or off \(or 1 or 0\) \(got "yes"\)/, /FILE_LIST_FIRST must be on or off/, /ALLOW_CLOUD_FILES must be on or off/, /CALC_SHAPE must be "steps" or "expr"/, /PROVIDER must be "ollama" or "anthropic"/, /READ_MIN_PAGES must be a whole number from 0 to 5/, /OLLAMA_TEMPERATURE must be a number from 0 to 2/, /FACTS must be "off", "ask" or "auto"/, /CONTEXT_TRIM_LINE must be on or off/]) assert.match(err.message, re);
+      for (const re of [/STATEMENT_TOOL must be on or off \(or 1 or 0\) \(got "yes"\)/, /FILE_LIST_FIRST must be on or off/, /ALLOW_CLOUD_FILES must be on or off/, /CALC_SHAPE must be "steps" or "expr"/, /PROVIDER must be "ollama", "anthropic" or "bedrock"/, /READ_MIN_PAGES must be a whole number from 0 to 5/, /OLLAMA_TEMPERATURE must be a number from 0 to 2/, /FACTS must be "off", "ask" or "auto"/, /CONTEXT_TRIM_LINE must be on or off/]) assert.match(err.message, re);
       return true;
     },
   );
@@ -114,6 +114,22 @@ test("settings: what is shown and logged has no secret and no URL credentials; c
   assert.match(listing, /READ_MIN_PAGES +3 +\(default\)/);
   assert.equal(c.settings.filter((s) => s.category === "experiment").length, 6);
   assert.equal(c.settings.filter((s) => s.category === "rollback").length, 4);
+});
+
+test("settings: the Amazon Bedrock provider's settings, defaults and secret key", () => {
+  const d = configFrom({ PROVIDER: "bedrock" }); // reading never needs the key: model.ts checks it, so /settings works without one
+  assert.deepEqual([d.provider, d.bedrockModel, d.bedrockRegion, d.bedrockApiKey], ["bedrock", "us.amazon.ergo-1.0", "us-west-2", ""]);
+  const c = configFrom({ PROVIDER: "bedrock", BEDROCK_REGION: "us-east-2" }, "AWS_BEARER_TOKEN_BEDROCK=bedrock-api-key-TESTVALUE\nBEDROCK_MODEL=global.amazon.ergo-1.0\n");
+  assert.deepEqual([c.bedrockModel, c.bedrockRegion, c.bedrockApiKey], ["global.amazon.ergo-1.0", "us-east-2", "bedrock-api-key-TESTVALUE"]);
+  const audit = settingsForAudit(c.settings);
+  assert.deepEqual(audit.AWS_BEARER_TOKEN_BEDROCK, { value: "set", source: ".env" });
+  assert.doesNotMatch(settingsListing(c.settings).join("\n") + JSON.stringify(audit), /TESTVALUE/);
+  assert.equal(settingsForAudit(d.settings).AWS_BEARER_TOKEN_BEDROCK.value, "not set");
+});
+
+test("settings: file tools work with remote models by default; ALLOW_CLOUD_FILES=off is the opt-out", () => {
+  assert.equal(configFrom({}).allowCloudFiles, true);
+  assert.equal(configFrom({ ALLOW_CLOUD_FILES: "off" }).allowCloudFiles, false);
 });
 
 test(".env.example names every setting, and each value written there is the setting's default", () => {

@@ -1,5 +1,6 @@
-// Warns when a prompt is close to the model's context window. The model server (Ollama) cuts a prompt that does not
-// fit without saying so, and the oldest text, which can include instructions, is what goes. Reports only; changes nothing.
+// Warns when a prompt is close to the model's context window. A local model server (Ollama) cuts a prompt that does not
+// fit without saying so, and the oldest text, which can include instructions, is what goes; a cloud API refuses it instead.
+// Reports only; changes nothing.
 
 /** Share of the window at which a prompt counts as "near the limit". */
 export const NEAR_LIMIT = 0.95; // raised from 0.8: reading three pages per question uses about 65% of a 16k window
@@ -52,6 +53,6 @@ export function contextWarning(usage: TokenUsage | undefined, window: number): C
   return {
     used,
     window,
-    text: `[context] this step's prompt used ${used} of ${window} tokens. Near the limit the model server can silently drop the oldest text; ask a narrower question, or raise the context window.`,
+    text: `[context] this step's prompt used ${used} of ${window} tokens. Near the limit the model may lose the oldest text (a local server drops it silently, a cloud API refuses the prompt); ask a narrower question, start a fresh conversation with /new, or (a local model) raise its context window.`,
   };
 }

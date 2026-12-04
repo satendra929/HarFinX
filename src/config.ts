@@ -8,7 +8,7 @@ import { readContextConfig, type ContextConfig } from "./contextSettings.ts";
 import { readOne, SettingsReader, type SettingInfo } from "./switches.ts";
 import { PROJECT_ROOT } from "./workspace.ts";
 
-export type Provider = "ollama" | "anthropic";
+export type Provider = "ollama" | "anthropic" | "bedrock";
 
 export interface Config {
   provider: Provider;
@@ -22,8 +22,15 @@ export interface Config {
   anthropicApiKey: string;
   /** ANTHROPIC_OAUTH_TOKEN or ANTHROPIC_AUTH_TOKEN is set (environment or .env): the Anthropic provider refuses to start (src/model.ts). */
   subscriptionTokenSet: boolean;
+  /** BEDROCK_MODEL: an inference-profile id of Amazon Bedrock (the profile prefix, `us.` or `global.`, is part of it). Checked in src/model.ts. */
+  bedrockModel: string;
+  /** BEDROCK_REGION: the AWS Region of the Bedrock endpoint. Checked in src/model.ts. */
+  bedrockRegion: string;
+  /** AWS_BEARER_TOKEN_BEDROCK: a Bedrock API key. Never shown or logged. */
+  bedrockApiKey: string;
   workspaceDir: string;
   auditDir: string;
+  /** ALLOW_CLOUD_FILES (default on; off is the opt-out): file tools also work with a model that is not on this machine. They still reach the workspace folder only, and the start says that the files a model reads are sent to the provider. */
   allowCloudFiles: boolean;
   calcShape: "steps" | "expr";
   /** CALC_DISPLAY=exact: a plain calculator step with no dp is shown with 12 significant digits, as before the readable default (rollback switch). */
@@ -77,8 +84,8 @@ export const featuresOf = (c: Features): Features => ({
 });
 
 /**
- * Whether a model server URL points at this machine (localhost, 127.x.x.x or ::1). A server anywhere else gets the same
- * privacy treatment as a cloud model: file tools stay off unless ALLOW_CLOUD_FILES=on, because file contents would leave the machine.
+ * Whether a model server URL points at this machine (localhost, 127.x.x.x or ::1). A server anywhere else is treated as a
+ * cloud model: the start says that file contents are sent to it (and ALLOW_CLOUD_FILES=off turns file tools off for it).
  */
 export function isLoopbackUrl(url: string): boolean {
   try {
@@ -102,6 +109,9 @@ export function withoutCredentials(url: string): string {
 }
 
 export const DEFAULT_OLLAMA_CONTEXT = 16384;
+/** Amazon Ergo through its US inference profile (US Regions only), in the US Region AWS uses in its own examples. */
+export const DEFAULT_BEDROCK_MODEL = "us.amazon.ergo-1.0";
+export const DEFAULT_BEDROCK_REGION = "us-west-2";
 export const DEFAULT_READ_MIN_PAGES = 3;
 const OLLAMA_TEMPERATURE = (r: SettingsReader) => r.num("OLLAMA_TEMPERATURE", 0, 2, undefined);
 
@@ -116,7 +126,7 @@ export function configFrom(env: Readonly<Record<string, string | undefined>>, do
   const r = new SettingsReader(env, dotenvText === undefined ? {} : parseEnv(dotenvText.replace(/^﻿/, ""))); // Windows tools often start a UTF-8 file with a byte-order mark
   const experiment = { category: "experiment" } as const;
   const rollback = { category: "rollback" } as const;
-  const provider = r.choice("PROVIDER", ["ollama", "anthropic"] as const, "ollama");
+  const provider = r.choice("PROVIDER", ["ollama", "anthropic", "bedrock"] as const, "ollama");
   const ollamaModel = r.text("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL);
   const temperature = OLLAMA_TEMPERATURE(r);
   const skillsDir = r.text("SKILLS_DIR", "skills");
@@ -129,9 +139,12 @@ export function configFrom(env: Readonly<Record<string, string | undefined>>, do
     anthropicModel: r.text("ANTHROPIC_MODEL", "claude-haiku-5-5"),
     anthropicApiKey: r.text("ANTHROPIC_API_KEY", "", { secret: true }),
     subscriptionTokenSet: r.isSet("ANTHROPIC_OAUTH_TOKEN") || r.isSet("ANTHROPIC_AUTH_TOKEN"),
+    bedrockModel: r.text("BEDROCK_MODEL", DEFAULT_BEDROCK_MODEL),
+    bedrockRegion: r.text("BEDROCK_REGION", DEFAULT_BEDROCK_REGION),
+    bedrockApiKey: r.text("AWS_BEARER_TOKEN_BEDROCK", "", { secret: true }),
     workspaceDir: r.text("WORKSPACE_DIR", "workspace"),
     auditDir: r.text("AUDIT_DIR", "audit"),
-    allowCloudFiles: r.onOff("ALLOW_CLOUD_FILES", false),
+    allowCloudFiles: r.onOff("ALLOW_CLOUD_FILES", true),
     skillsDir,
     skillsDirExplicit: r.settings.find((s) => s.name === "SKILLS_DIR")?.source !== "default",
     figureFallback: r.choice("FIGURE_FALLBACK", ["redact", "warn"] as const, "redact"),

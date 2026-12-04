@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
-import { featuresOf, isLoopbackUrl, loadConfig, settingsForAudit, withoutCredentials } from "./config.ts";
+import { featuresOf, isLoopbackUrl, loadConfig, settingsForAudit, withoutCredentials, type Provider } from "./config.ts";
 import { settingsListing } from "./switches.ts";
 import { createModelFor } from "./model.ts";
 import { aliasOf, findInstalled, listInstalledModels, parseArgs, resolveModel } from "./modelChoice.ts";
@@ -20,6 +20,12 @@ import { FORMULA_REPORT, FUNCTIONS } from "./calc/functions.ts";
 import { formulasBanner, formulasListing } from "./calc/formulas.ts";
 import { FactStore, type FactsMode } from "./facts/store.ts";
 
+/** Where a cloud provider's model is chosen (the model is fixed for a run; only Ollama can switch). */
+const CLOUD_MODEL_HINT: Record<Exclude<Provider, "ollama">, string> = {
+  anthropic: "For the Anthropic provider, set ANTHROPIC_MODEL in .env.",
+  bedrock: "For Amazon Bedrock, set BEDROCK_MODEL in .env.",
+};
+
 // Clickable page references (OSC 8 links) only in terminals known to support them; elsewhere the escape codes would print as junk.
 const linkSupported = !!process.stdout.isTTY && !!(process.env.WT_SESSION || process.env.TERM_PROGRAM === "vscode");
 
@@ -27,10 +33,10 @@ async function main(): Promise<void> {
   const parsed = parseArgs(process.argv.slice(2));
   if (parsed.error) throw new Error(parsed.error);
   const cfg = loadConfig({ model: parsed.model });
-  if (parsed.model && cfg.provider !== "ollama") throw new Error("--model applies to local Ollama models. For the Anthropic provider, set ANTHROPIC_MODEL in .env.");
+  if (parsed.model && cfg.provider !== "ollama") throw new Error(`--model applies to local Ollama models. ${CLOUD_MODEL_HINT[cfg.provider]}`);
   // `models` and `modelId` change when the user switches model with /model (Ollama only).
   let { models, model } = createModelFor(cfg);
-  let modelId = cfg.provider === "ollama" ? cfg.ollamaModel : cfg.anthropicModel;
+  let modelId = cfg.provider === "ollama" ? cfg.ollamaModel : cfg.provider === "bedrock" ? cfg.bedrockModel : cfg.anthropicModel;
   // Provider- and model-specific reasoning settings live in one place (src/reasoning.ts); REASONING_HISTORY overrides the policy.
   const reasoning = reasoningProfile(cfg.provider, cfg.reasoningHistory, modelId);
 
@@ -48,9 +54,15 @@ async function main(): Promise<void> {
   // project, stops startup like those two do; a bad skill is only skipped and reported (/skills, the audit log).
   const skills = discoverSkills({ dir: cfg.skillsDir, workspaceRoot: workspace.root, auditDir: path.resolve(PROJECT_ROOT, cfg.auditDir), explicit: cfg.skillsDirExplicit });
 
-  // File access only for models on this machine unless explicitly allowed: file contents would go to the cloud provider, or to an Ollama server elsewhere.
+  // File tools work with every model, in the workspace folder only. For a model that is not on this machine the start says
+  // that what it reads is sent to the provider; ALLOW_CLOUD_FILES=off is the opt-out.
   const modelIsLocal = cfg.provider === "ollama" && isLoopbackUrl(cfg.ollamaBaseUrl);
   const filesEnabled = modelIsLocal || cfg.allowCloudFiles;
+  const workspaceLine = !filesEnabled
+    ? "File access: OFF (ALLOW_CLOUD_FILES=off): this model is not on this machine, so no workspace file is read."
+    : modelIsLocal
+      ? `Workspace (the only folder the harness may read): ${workspace.root}`
+      : `Workspace (the only folder the harness may read): ${workspace.root}. Files the model reads there are sent to the provider; put only the files you mean to share in it.`;
 
   // PAGE_RERANK=on: `search` re-ranks its pages with the chat model itself. Only with a model on this machine and file tools on.
   let pageRerank: ReturnType<typeof createPageScorer> | undefined;
@@ -90,6 +102,7 @@ async function main(): Promise<void> {
       node: process.version,
       provider: cfg.provider,
       ...(cfg.provider === "ollama" ? { ollamaBaseUrl: withoutCredentials(cfg.ollamaBaseUrl) } : {}),
+      ...(cfg.provider === "bedrock" ? { bedrockRegion: cfg.bedrockRegion } : {}),
       workspace: workspace.root,
       settings: settingsForAudit(cfg.settings), // every setting, where it came from; a secret only as set or not set
     },
@@ -100,7 +113,7 @@ async function main(): Promise<void> {
   // continues; the reasoning settings follow the new model. Only at the prompt, never during an answer.
   async function modelCommand(arg: string): Promise<void> {
     if (cfg.provider !== "ollama") {
-      console.log("Model switching covers local Ollama models only. For the Anthropic provider, set ANTHROPIC_MODEL in .env.");
+      console.log(`Model switching covers local Ollama models only. ${CLOUD_MODEL_HINT[cfg.provider]}`);
       return;
     }
     let installed: string[];
@@ -137,6 +150,7 @@ async function main(): Promise<void> {
 
   // One-off mode: npm start -- [--model name] "question"
   if (parsed.prompt) {
+    if (!modelIsLocal) console.error(`${cfg.provider}/${modelId}: ${workspaceLine}`); // stderr, plain text: the answer on stdout stays clean for scripts and redirects
     process.exitCode = (await ask(parsed.prompt)) ? 0 : 1;
     record("session_end");
     return;
@@ -150,13 +164,11 @@ async function main(): Promise<void> {
       ? dim("Model: local (nothing leaves this machine)")
       : cfg.provider === "ollama"
         ? "Model: REMOTE Ollama server (prompts and any file contents are sent to it)"
-        : "Model: CLOUD (prompts and any file contents are sent to the provider)",
+        : cfg.provider === "bedrock"
+          ? `Model: CLOUD (Amazon Bedrock, ${cfg.bedrockRegion}; prompts and any file contents are sent to it)`
+          : "Model: CLOUD (prompts and any file contents are sent to the provider)",
   );
-  console.log(
-    filesEnabled
-      ? dim(`Workspace (only folder the harness may read): ${workspace.root}`)
-      : "File access: OFF for models that are not on this machine (set ALLOW_CLOUD_FILES=on to allow; file contents would be sent to the provider)",
-  );
+  console.log(modelIsLocal ? dim(workspaceLine) : workspaceLine);
   console.log(dim(`Audit log: ${audit.path}`));
   const skillsLine = skillsBanner(skills, filesEnabled);
   if (skillsLine) console.log(dim(skillsLine));

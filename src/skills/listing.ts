@@ -3,7 +3,7 @@
 import { oneLine } from "../feedback.ts";
 import type { SkillCatalog } from "./catalog.ts";
 
-/** The lines of /skills. `active` is false when skills were found but are not offered to the model (a model that is not on this machine). */
+/** The lines of /skills. `active` is false when skills were found but are not offered to the model (file access is off: ALLOW_CLOUD_FILES=off with a model that is not on this machine). */
 export function skillsListing(catalog: SkillCatalog, active: boolean): string[] {
   const out: string[] = [];
   if (!catalog.dir) {

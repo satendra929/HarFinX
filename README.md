@@ -12,7 +12,7 @@
 - **Traceable figures.** Every figure in an answer should be a quote from a page the model read, a calculator result, or a number from your question. Each is marked with a citation that shows where it came from.
 - **Saved facts (optional).** With `FACTS=ask` or `FACTS=auto`, the figures an answer cites from a table in a filing can be kept, with the company, period, row and page, and your own notes with `/remember`. In a later chat the model can look them up; each saved figure is checked again on its page and cited to it, and one whose file has changed is not used. Stored in the workspace's `.harfinx/` folder (the only place the harness writes there, and only with `FACTS` on); the harness sends it nowhere.
 - **Optional skills.** You can add your own procedures as plain Markdown files (the open Agent Skills format), for example how you like two filings compared. The model loads one only when the task matches. Skills contain instructions only: no code, no extra tools, and they cannot change any safety rule.
-- **Safe by default.** One fixed read-only workspace folder, limits on every question, no file access for cloud models, and a local audit log of every session.
+- **Safe by default.** One fixed read-only workspace folder, limits on every question, file tools that reach the workspace folder only (with a cloud model the start says that the files it reads are sent to the provider; `ALLOW_CLOUD_FILES=off` disables them), and a local audit log of every session.
 
 ## How it compares
 
@@ -77,7 +77,7 @@ Two models have short names: `gemma` (the default) and `qwen`. Any installed Oll
 
 ## Remote models (optional, paid)
 
-HarFinX is built and tested around local models. Support for larger remote models through an API key is still under development and less tested. To try it, set `PROVIDER=anthropic` and `ANTHROPIC_API_KEY` in `.env`. Your prompts then leave your machine, so file access is off by default for remote models. See `.env.example` for the options.
+HarFinX is built and tested around local models. Support for larger remote models through an API key is still under development and less tested. To try one, set `PROVIDER=anthropic` and `ANTHROPIC_API_KEY`, or `PROVIDER=bedrock` and `AWS_BEARER_TOKEN_BEDROCK` (Amazon Bedrock; the default model is Amazon Ergo, `BEDROCK_MODEL=us.amazon.ergo-1.0`, in `BEDROCK_REGION=us-west-2`), in `.env`. Your prompts then leave your machine. File tools still work and still reach the workspace folder only, but the files a remote model reads there are sent to the provider, and the start says so: put only the files you mean to share in the workspace. `ALLOW_CLOUD_FILES=off` turns file tools off for remote models. See `.env.example` for the options.
 
 ## Evaluation
 

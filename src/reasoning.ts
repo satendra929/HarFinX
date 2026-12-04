@@ -39,6 +39,11 @@ const PROFILES: Record<Provider, ReasoningProfile> = {
   ollama: { history: "drop", historyAdjustable: true, thinkingOff: { reasoning_effort: "none" } },
   // Anthropic requires thinking blocks (signed) to be passed back unchanged while tools are in use.
   anthropic: { history: "keep", historyAdjustable: false },
+  // Amazon Ergo always reasons: `reasoning_effort: "none"` is a 400 error, so there is no thinking-off switch and the retry
+  // after an empty reply is a plain second attempt (as for Gemma). On the OpenAI-compatible route the reasoning is not
+  // returned (the reply carries only a count of reasoning tokens), so there is nothing to send back; "drop" keeps the request
+  // free of any non-standard message field. REASONING_HISTORY overrides it.
+  bedrock: { history: "drop", historyAdjustable: true },
 };
 
 /**
