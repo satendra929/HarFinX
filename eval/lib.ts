@@ -185,6 +185,13 @@ export interface AuditSummary {
   promptPlusOutputPeak: number;
   promptTokensSum: number; // summed over calls: the cached prefix is re-counted on every call
   outputTokensSum: number; // includes thinking tokens
+  cacheReadSum: number; // the cached part of promptTokensSum (Ollama reports none)
+  cacheWriteSum: number;
+  reasoningSum: number; // of outputTokensSum, where the provider reports it
+  /** Replies that stopped at the reply cap ("length"): with hidden reasoning, such a reply can hold no answer text. */
+  lengthStops: number;
+  /** run_end.tokenLimit: "question" or "session" when a token limit stopped or softened this question (a soft stop still ends "ok"). */
+  tokenLimit?: string;
   durationMs?: number; // run_start -> run_end
   contextWindow?: number; // from session_start; absent in logs written before it was recorded
   contextFlag: boolean;
@@ -207,6 +214,10 @@ export function parseAuditLog(text: string): AuditSummary {
     promptPlusOutputPeak: 0,
     promptTokensSum: 0,
     outputTokensSum: 0,
+    cacheReadSum: 0,
+    cacheWriteSum: 0,
+    reasoningSum: 0,
+    lengthStops: 0,
     contextFlag: false,
   };
   let runStart: number | undefined;
@@ -255,6 +266,10 @@ export function parseAuditLog(text: string): AuditSummary {
       const out = u.output ?? 0;
       s.promptTokensSum += prompt;
       s.outputTokensSum += out;
+      s.cacheReadSum += u.cacheRead ?? 0;
+      s.cacheWriteSum += u.cacheWrite ?? 0;
+      s.reasoningSum += u.reasoning ?? 0;
+      if (m.stopReason === "length") s.lengthStops++;
       s.promptTokensPeak = Math.max(s.promptTokensPeak, prompt);
       s.promptPlusOutputPeak = Math.max(s.promptPlusOutputPeak, prompt + out);
       s.lastStopReason = m.stopReason;
@@ -269,6 +284,7 @@ export function parseAuditLog(text: string): AuditSummary {
     } else if (r.type === "run_end") {
       s.outcome = r.outcome;
       if (r.error) s.error = r.error;
+      if (r.tokenLimit) s.tokenLimit = String(r.tokenLimit);
       if (runStart !== undefined) s.durationMs = Date.parse(r.ts) - runStart;
     }
   }
@@ -399,6 +415,10 @@ export function renderResult({ rec, runId, summary: s, provenance: p, auditRelPa
       );
     }
   }
+  // Only when there is something to say, so result files of local runs stay as they were.
+  if (s && s.cacheReadSum + s.cacheWriteSum > 0) header.push(["cache_tokens", `read ${s.cacheReadSum}, written ${s.cacheWriteSum} (of ${s.promptTokensSum} prompt tokens over all calls); reasoning ${s.reasoningSum} of ${s.outputTokensSum} output`]);
+  if (s?.tokenLimit) header.push(["token_limit", `${s.tokenLimit} limit reached (a soft stop still ends "ok": the model was told to answer now)`]);
+  if (s && s.lengthStops > 0) header.push(["length_stops", `${s.lengthStops} reply(ies) stopped at the reply cap`]);
   header.push(["audit_log", auditRelPath ?? "none"]);
   const lines = [`# ${rec.financebench_id} (${rec.company})`, "", ...header.map(([k, v]) => `${k}: ${v}`)];
   if (note) lines.push(`note: ${oneLine(note)}`);

@@ -39,7 +39,18 @@ test("throttling has its own wording per provider, and an unknown provider name 
   assert.match(friendlyError("429", "ollama", "m"), /busy/);
   assert.match(friendlyError("429", "anthropic", "m"), /rate limiting/);
   assert.match(friendlyError("429", "bedrock", "m"), /throttling/);
-  assert.match(friendlyError("fetch failed", "someone-else", "m"), /Cannot reach the Anthropic API/);
+  assert.match(friendlyError("fetch failed", "someone-else", "m"), /Cannot reach the model provider/);
+});
+
+test("an unknown provider name gets wording that names no provider", () => {
+  for (const raw of ["fetch failed", "401", "404", "429", "timed out"]) {
+    assert.doesNotMatch(friendlyError(raw, "someone-else", "m"), /Anthropic|Ollama|Bedrock|ANTHROPIC/i, raw);
+  }
+});
+
+test("Bedrock: a wrong model id (a 400 \"model identifier is invalid\") is reported as a model to check, with the model named", () => {
+  const raw = '400: {"message":"The provided model identifier is invalid."}';
+  assert.match(friendlyError(raw, "bedrock", "us.amazon.ergo-9"), /"us\.amazon\.ergo-9" was not found\. Check BEDROCK_MODEL and BEDROCK_REGION/);
 });
 
 test("an unknown error passes through, cleaned of terminal control characters", () => {

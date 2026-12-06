@@ -28,13 +28,23 @@ const WORDS: Record<Provider, { timeout: string; connect: string; notFound: (mod
   },
 };
 
+/** For a provider name the type does not know (an old audit record): wording that names no provider. */
+const GENERIC: (typeof WORDS)[Provider] = {
+  timeout: "The request to the model provider timed out. Try again in a moment.",
+  connect: "Cannot reach the model provider. Check your network connection.",
+  notFound: (model) => `Model "${model}" was not found. Check the model setting.`,
+  auth: "Authentication failed. Check the provider's API key setting.",
+  throttled: "The model provider is rate limiting the requests. Try again in a moment.",
+};
+
 export function friendlyError(raw: string, provider: string, model: string): string {
   const m = raw.toLowerCase();
-  const w = WORDS[provider as Provider] ?? WORDS.anthropic; // a provider name the type does not know (an old audit record) gets the generic cloud wording
+  const w = WORDS[provider as Provider] ?? GENERIC;
   if (/body timeout|headers timeout|und_err_|timed out|timeout/.test(m)) return w.timeout;
   if (m.includes("econnrefused") || m.includes("fetch failed") || m.includes("connection")) return w.connect;
   // Status codes match as whole numbers only, so a token count such as 40312 is not taken for an HTTP status.
-  if (m.includes("not found") || /\b404\b/.test(m)) return w.notFound(model);
+  // Bedrock answers a wrong model id with a 400 "The provided model identifier is invalid."
+  if (m.includes("not found") || /\b404\b/.test(m) || m.includes("model identifier is invalid")) return w.notFound(model);
   if (/\b(?:401|403)\b/.test(m) || m.includes("unauthorized") || m.includes("forbidden") || m.includes("api key")) return w.auth;
   if (/\b429\b/.test(m) || m.includes("too many requests") || m.includes("throttl")) return w.throttled;
   return cleanForTerminal(raw);
