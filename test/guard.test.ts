@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ANSWER_NOW, cleanForTerminal, createGuard, safeForLog } from "../src/guard.ts";
+import { ANSWER_NOW, cleanForTerminal, createGuard, safeForLog, TOKENS_OUT } from "../src/guard.ts";
 
 const make = (over = {}) => {
   const logs: string[] = [];
@@ -150,4 +150,35 @@ test("logged text has no terminal control characters and is truncated", () => {
   const s = safeForLog({ path: "a\u001b[31mred\u0007\u009b" + "z".repeat(500) });
   assert.doesNotMatch(s, /[\u0000-\u001f\u007f-\u009f]/);
   assert.ok(s.length <= 201);
+});
+
+test("a token limit refuses every tool, the calculator included, with its own message; a refusal in the next reply stops the question", async () => {
+  let reason: string | undefined;
+  const { guard, logs } = make({ maxCallsPerRun: 10, budgetExempt: ["calculate"], tokenStop: () => reason }); // room under the call limit
+  guard.startRun();
+  guard.onReply();
+  guard.onToolStart("calculate", {});
+  assert.equal(await guard.beforeToolCall(before("calculate")), undefined); // no limit reached: nothing changes
+  reason = "token limit reached (1,000 per question)";
+  guard.onToolStart("calculate", {});
+  const soft = await guard.beforeToolCall(before("calculate"));
+  assert.equal(soft?.block, true);
+  assert.equal(soft?.terminate, undefined); // a soft stop: the model gets one more reply to answer
+  assert.equal(soft?.reason, TOKENS_OUT);
+  assert.doesNotMatch(TOKENS_OUT, /[0-9]|use calculate/); // no digits, and no pointer to the calculator (refused too)
+  assert.equal(guard.blocked, reason);
+  assert.ok(logs.some((l) => l.includes("token limit reached")));
+  guard.onReply(); // the model called a tool again instead of answering
+  guard.onToolStart("read_page", {});
+  const hard = await guard.beforeToolCall(before("read_page"));
+  assert.equal(hard?.terminate, true);
+  assert.equal(guard.tripped, reason);
+});
+
+test("without the token option the guard is unchanged: a token reason is never asked for", async () => {
+  const { guard } = make();
+  guard.startRun();
+  guard.onReply();
+  guard.onToolStart("t", {});
+  assert.equal(await guard.beforeToolCall(before()), undefined);
 });

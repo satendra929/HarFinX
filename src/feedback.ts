@@ -78,6 +78,15 @@ export function callLimitMessage(reason: string): string {
   return `Stopped: ${oneLine(reason, 120)}. The question needed more steps than the limit allows. Ask a narrower question (name the file, the statement and the year), or split it into two.`;
 }
 
+/** A token limit acted (src/usage.ts): which one, and the way out. `notSent`: the session limit refused the question before it was sent. */
+export function tokenLimitMessage(scope: "question" | "session", limit: number, notSent = false): string {
+  const n = limit.toLocaleString("en-US");
+  if (scope === "question") return `[limit] Token limit reached (${n} per question). The answer may be incomplete: narrow the question, or raise TOKEN_LIMIT_QUESTION.`;
+  return notSent
+    ? `[limit] Token limit reached (${n} per session): this question was not sent. Restart the harness, or raise TOKEN_LIMIT_SESSION.`
+    : `[limit] Token limit reached (${n} per session). The answer may be incomplete, and the next question may not be sent: restart the harness, or raise TOKEN_LIMIT_SESSION.`;
+}
+
 /** The model looped (the same call over and over, or reasoning without end) and was stopped. */
 export function loopMessage(reason: string): string {
   return `The model got stuck in a loop and was stopped (${oneLine(reason, 120)}). Ask again, or rephrase the question; a narrower question usually helps.`;

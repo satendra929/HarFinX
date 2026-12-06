@@ -27,6 +27,11 @@ export interface GuardOptions {
    * run. Without it nothing is treated as a repeat.
    */
   callKey?: (name: string, args: unknown) => string | undefined;
+  /**
+   * Asked before every tool call: a reason when a token limit would be passed by the next model call (src/usage.ts), else
+   * undefined. A reason refuses every tool, the calculator included, through the same soft then hard stop as the other limits.
+   */
+  tokenStop?: () => string | undefined;
 }
 
 /** Repeats per question that are refused without counting against the call limit; later ones count like any call, so a loop still ends. */
@@ -63,6 +68,13 @@ export function cleanForTerminal(s: string): string {
  */
 export const ANSWER_NOW =
   "No more tool calls are available for this question. Answer now from what you have already read, use calculate for any arithmetic, and say what you could not find.";
+
+/**
+ * What the model is told when a token limit refuses a call. Unlike ANSWER_NOW it does not send the model to the calculator,
+ * which is refused too at a token limit (a calculator call would be a refusal in the last reply: the hard stop). No digits.
+ */
+export const TOKENS_OUT =
+  "No more tool calls are available for this question. Answer now from what you have already read, quote figures as they are printed, and say what you could not find or calculate.";
 
 /** What the model is told when a call repeats an earlier one. No digits, for the same reason as ANSWER_NOW. */
 export const REPEATED_CALL =
@@ -174,6 +186,14 @@ export function createGuard(opts: GuardOptions) {
     async beforeToolCall(ctx: BeforeToolCallContext): Promise<BeforeToolCallResult | undefined> {
       const name = ctx.toolCall.name;
       let reason = tripped;
+      // A token limit first: it refuses every tool, the calculator included, and tells the model so in its own words.
+      const tokens = reason ? undefined : opts.tokenStop?.();
+      if (tokens) {
+        refuse(tokens, name);
+        opts.log(`blocked ${safeForLog(name, 60)}: ${tokens}`);
+        opts.onEvent?.({ kind: "blocked", tool: name, reason: tokens });
+        return { block: true, reason: TOKENS_OUT, ...(tripped ? { terminate: true } : {}) };
+      }
       if (!reason && callsOver(name)) reason = `tool-call limit reached (${opts.maxCallsPerRun} per question)`; // already counted in onToolStart
       else if (!reason && totalChars >= opts.maxTotalChars && !exempt(name)) {
         reason = `tool output limit reached (${opts.maxTotalChars} characters per question)`;

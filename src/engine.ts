@@ -44,10 +44,12 @@ import { EMPTY_CATALOG, type SkillCatalog } from "./skills/catalog.ts";
 import { skillsListing } from "./skills/listing.ts";
 import { readSkillTool, withoutSkillMarkup } from "./tools/readSkill.ts";
 import { contextMeter, contextWarning, promptTokens } from "./contextFit.ts";
+import { addReply, addScoring, emptyTally, footerLine, limitReached, limitReason, usageReport, type LimitScope, type TokenLimits } from "./usage.ts";
+import type { ScoreTokens } from "./documents/rerank.ts";
 import { describeContext, makeContextView, trimLine } from "./context.ts";
 import { CONTEXT_MODES, resolveContext, type ContextMode } from "./contextSettings.ts";
 import { contextMismatchWarning } from "./ollamaContext.ts";
-import { budgetNote, callLimitMessage, emptyAnswerHint, loopMessage, oneLine, outlineResultLine, searchResultLine, toolLine } from "./feedback.ts";
+import { budgetNote, callLimitMessage, emptyAnswerHint, loopMessage, oneLine, outlineResultLine, searchResultLine, tokenLimitMessage, toolLine } from "./feedback.ts";
 import type { FactsMode, FactStore } from "./facts/store.ts";
 import { createFactsSession, FACTS_OFF } from "./facts/session.ts";
 import { recallTool } from "./tools/recall.ts";
@@ -195,6 +197,8 @@ export interface Engine {
   newConversation(): void;
   /** /context [level] */
   contextCommand(arg: string): void;
+  /** /usage: the session's tokens (input and output apart), the last question's, the context at the last call, and the limits. */
+  usageCommand(): void;
   /** /files: the workspace's files with the filing each PDF is, as the model sees them. */
   filesCommand(): Promise<void>;
   /** /skills: the skills that were loaded, with their hashes, and the ones that were not and why. */
@@ -245,12 +249,33 @@ export function createEngine(opts: EngineOptions): Engine {
   // (the text cut off by a line is shown as it is), and a note gets one blank line above it.
   const out = createPrinter(io, () => lines.flush(false));
 
+  // Token usage (src/usage.ts): one tally for the session (this engine) and one for the question in progress, fed at the end of
+  // every reply and after every page-scoring call. `/new` clears the conversation, not the session tally.
+  const limits: TokenLimits = { question: f.tokenLimitQuestion, session: f.tokenLimitSession };
+  const session = emptyTally();
+  let question = emptyTally();
+  let lastPrompt = 0; // the prompt of the question's latest reply: the next prompt of the question is at least that
+  let tokenStop: LimitScope | undefined; // the token limit that acted in this question
+  let lowLimitNoted = false; // the note that the question limit is below the first prompt, once per session
+  const addScoringTokens = (t: ScoreTokens) => {
+    addScoring(question, t);
+    addScoring(session, t);
+  };
+  // Asked by the guard before every tool call: the limit the next model call would reach, if any.
+  const tokenCheck = (): string | undefined => {
+    const scope = limitReached(question, session, lastPrompt, limits);
+    if (!scope) return undefined;
+    tokenStop ??= scope;
+    return limitReason(scope, limits);
+  };
+
   const guard = createGuard({
     ...DEFAULT_LIMITS,
     log: (line) => out.line(guardLine(line)),
     onEvent: (ev) => record("guard", ev),
     budgetExempt: ["calculate"], // small, pure output; must keep working after several file chunks
     callKey, // a call that repeats an earlier one of the question is not run
+    ...(limits.question > 0 || limits.session > 0 ? { tokenStop: tokenCheck } : {}),
   });
 
   // Figure provenance: the ledger records what the model was shown (file text, the user's words) and what the calculator returned.
@@ -337,7 +362,17 @@ export function createEngine(opts: EngineOptions): Engine {
             docs,
             visits,
             undefined,
-            opts.pageRerank ? { scorer: opts.pageRerank, question: () => currentQuestion, onEvent: (type, data) => record(type, data), note: (line) => out.line(dim(line)) } : undefined,
+            opts.pageRerank
+              ? {
+                  scorer: opts.pageRerank,
+                  question: () => currentQuestion,
+                  onEvent: (type, data) => {
+                    record(type, data);
+                    if (data.tokens) addScoringTokens(data.tokens as ScoreTokens);
+                  },
+                  note: (line) => out.line(dim(line)),
+                }
+              : undefined,
           ),
           readPageTool(docs, undefined, visits),
           ...(recallOn ? [recallTool(facts!.store, docs, visits)] : []),
@@ -399,6 +434,7 @@ export function createEngine(opts: EngineOptions): Engine {
         }
       : {}),
     limits: DEFAULT_LIMITS,
+    tokenLimits: limits, // 0: no limit
     context: { mode: contextMode, level: contextNow().level, window: model.contextWindow, knobs: contextNow().knobs, overridden: contextNow().overridden },
     systemPrompt,
   });
@@ -446,6 +482,21 @@ export function createEngine(opts: EngineOptions): Engine {
     }
     if (e.type === "message_end" && e.message.role !== "user") record("message", e.message.role === "assistant" ? { message: e.message, timing: replyTiming(e.message.content as any) } : { message: e.message }); // user text is in run_start
     if (disposition) record("reply_disposition", disposition);
+    // Token usage: every reply counts, the retry, the read nudge and the figure repair included (src/usage.ts).
+    if (e.type === "message_end" && e.message.role === "assistant") {
+      const m = e.message as { usage?: any; stopReason?: string };
+      addReply(question, m);
+      addReply(session, m);
+      const prompt = promptTokens(m.usage);
+      if (prompt > 0) lastPrompt = prompt;
+      // A limit reached by a reply that calls no tool still ends the question's extra turns, and is reported.
+      tokenStop ??= limitReached(question, session, 0, limits);
+      if (!lowLimitNoted && limits.question > 0 && question.calls === 1 && prompt >= limits.question) {
+        lowLimitNoted = true;
+        record("token_limit_low", { limit: limits.question, firstPrompt: prompt });
+        out.note(warnLine(`[limit] TOKEN_LIMIT_QUESTION (${limits.question.toLocaleString("en-US")}) is below the first prompt of a question (${prompt.toLocaleString("en-US")} tokens: the instructions, the tool list and the conversation), so every question stops after one step.`));
+      }
+    }
     if (e.type === "message_end" && e.message.role === "assistant" && !contextWarned) {
       const w = contextWarning(e.message.usage, agent.state.model.contextWindow);
       if (w) {
@@ -618,7 +669,7 @@ export function createEngine(opts: EngineOptions): Engine {
       }
     }
     failing = look("first", answer);
-    if (failing.length && !halted && !auditError) {
+    if (failing.length && !halted && !auditError && !tokenStop) { // tokenStop: the read nudge may have reached a token limit
       const message = repairMessage(failing, !guard.blocked); // a page read would be refused once the reading budget is spent
       record("gate_repair", { figures: failing.length, text: message });
       const t = await secondTry(message);
@@ -714,9 +765,20 @@ export function createEngine(opts: EngineOptions): Engine {
     contextWarned = false;
     userAborted = false;
     runawayReason = undefined;
+    question = emptyTally();
+    lastPrompt = 0;
+    tokenStop = undefined;
     currentQuestion = text;
-    ledger.addUser(text);
     record("run_start", { text });
+    // The session's token limit is checked before anything is sent: once used, no question goes to the model.
+    if (limitReached(question, session, 0, { question: 0, session: limits.session })) {
+      tokenStop = "session";
+      record("run_end", { outcome: "guard_tripped", reason: limitReason("session", limits), tokenLimit: "session", usage: question, sessionUsage: session });
+      io.error("\n" + tokenLimitMessage("session", limits.session, true));
+      return false;
+    }
+    session.questions++;
+    ledger.addUser(text);
     // A small workspace's file list goes with the first question, so the model does not spend a reply on list_files.
     // (The user's own text stays what the checks and the ledger see; the names are data, not instructions.)
     let promptText = text;
@@ -741,7 +803,7 @@ export function createEngine(opts: EngineOptions): Engine {
         runawayReason = undefined;
         return r;
       },
-      halted: () => userAborted || !!auditError || !!guard.tripped,
+      halted: () => userAborted || !!auditError || !!guard.tripped || !!tokenStop, // at a token limit there is no retry
       // A retry starts here (this is switched on only for it): the reply it replaces is dropped, so its reference numbers go with it.
       setNoThink: (on) => {
         noThinkNext = on;
@@ -758,7 +820,7 @@ export function createEngine(opts: EngineOptions): Engine {
     const leftover = hold.take();
     if (leftover.trim()) emitModelText(leftover, "partial");
     // The held answer goes through the figure gate (one repair at most), then it is shown.
-    const haltedBeforeGate = userAborted || !!auditError || !!guard.tripped || !!stuck || !!agent.state.errorMessage;
+    const haltedBeforeGate = userAborted || !!auditError || !!guard.tripped || !!stuck || !!agent.state.errorMessage || !!tokenStop; // at a token limit: no read nudge, no figure repair
     if (pendingAnswer.trim()) await settleAnswer(pendingAnswer, haltedBeforeGate);
     // A question that ended before any answer (a hard stop, an error) still shows the last text the model wrote, once, so the
     // user is not left with nothing where text used to be; it counts as an incomplete answer below.
@@ -850,14 +912,19 @@ export function createEngine(opts: EngineOptions): Engine {
     // Own try: these never change the answer or the exit code.
     if (!userAborted && !auditError) {
       try {
-        if (guard.blocked && !tripped) {
+        if (tokenStop && !tripped) foot(warnLine(tokenLimitMessage(tokenStop, limits[tokenStop]))); // in run_end below
+        else if (guard.blocked && !tripped) {
           record("budget_note", { reason: guard.blocked });
           foot(warnLine(budgetNote(guard.blocked)));
         }
         const trimmed = view.trimmed();
         if (trimmed && contextNow().knobs.trimLine) foot(dim(trimLine(trimmed)));
+        // The question's tokens, the session's (chat only: in a one-off run they are the same) and how full the context is.
         const meter = contextMeter(lastUsage(), agent.state.model.contextWindow, opts.chat);
-        if (meter) foot(meter.high ? warnLine(meter.text) : dim(meter.text));
+        if (question.calls > 0) {
+          const line = footerLine(question, opts.chat ? session : undefined, meter?.text);
+          foot(meter?.high ? warnLine(line) : dim(line));
+        }
       } catch (err) {
         record("feedback_error", { error: err instanceof Error ? err.message : String(err) });
       }
@@ -869,14 +936,14 @@ export function createEngine(opts: EngineOptions): Engine {
     else if (userAborted) outcome = "aborted";
     else if (stuck) outcome = "runaway";
     else if (err) outcome = "error";
-    record("run_end", { outcome, ...(err ? { error: err } : {}), ...(tripped ? { reason: tripped } : {}), ...(stuck ? { reason: stuck } : {}), ...(repairFailure ? { repairFailure } : {}) });
+    record("run_end", { outcome, ...(err ? { error: err } : {}), ...(tripped ? { reason: tripped } : {}), ...(stuck ? { reason: stuck } : {}), ...(repairFailure ? { repairFailure } : {}), ...(tokenStop ? { tokenLimit: tokenStop } : {}), usage: question, sessionUsage: session });
 
     if (auditError) {
       io.error(`\nAudit log write failed (${auditError}). Stopping: nothing runs without a record.`);
       return false;
     }
     if (tripped) {
-      io.error("\n" + callLimitMessage(tripped));
+      io.error("\n" + (tokenStop && tripped === limitReason(tokenStop, limits) ? tokenLimitMessage(tokenStop, limits[tokenStop]) : callLimitMessage(tripped)));
       return false;
     }
     if (stuck) {
@@ -923,6 +990,13 @@ export function createEngine(opts: EngineOptions): Engine {
     for (const l of describeContext(contextNow(), agent.state.model.contextWindow, view.last(), contextByCommand ? "command" : "setting", promptTokens(lastUsage()) || undefined)) out.line(dim(l));
   }
 
+  // /usage: the session's tokens, the last question's, the context at the last call (after /model: against the new window) and the limits.
+  function usageCommand(): void {
+    const meter = contextMeter(lastUsage(), agent.state.model.contextWindow);
+    record("usage_command", { session });
+    for (const l of usageReport(session, session.questions ? question : undefined, meter, limits)) out.line(dim(l));
+  }
+
   // /files shows what list_files would show the model: every file with its size and, for PDFs, the filing read from the cover.
   async function filesCommand(): Promise<void> {
     if (!opts.filesEnabled) {
@@ -965,6 +1039,7 @@ export function createEngine(opts: EngineOptions): Engine {
       record("session_reset");
     },
     contextCommand,
+    usageCommand,
     filesCommand,
     factsCommand,
     rememberCommand,

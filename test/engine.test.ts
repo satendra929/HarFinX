@@ -67,6 +67,9 @@ interface RigOptions {
   calcRefuse?: boolean;
   /** The ratio sentences in the system prompt (default off, like the product). */
   ratioGuidance?: boolean;
+  /** Token limits (default 0: off, like the product). */
+  tokenLimitQuestion?: number;
+  tokenLimitSession?: number;
 }
 
 function rig(opts: RigOptions = {}): Rig {
@@ -102,6 +105,8 @@ function rig(opts: RigOptions = {}): Rig {
       emptyReplyNudge: opts.emptyReplyNudge,
       calcRefuse: opts.calcRefuse ?? false,
       ratioGuidance: opts.ratioGuidance,
+      tokenLimitQuestion: opts.tokenLimitQuestion,
+      tokenLimitSession: opts.tokenLimitSession,
     },
     context: parseContextConfig({}),
     docs: opts.docs ?? createDocStore(ws, async (): Promise<ParsedPdf> => ({ pages: opts.pages ?? [PAGE] })),
@@ -459,7 +464,7 @@ test("a prompt near the window gives the context warning once, and the meter wit
   await r.engine.ask("pad ".repeat(850));
   assert.match(r.text(), /\[context\] this step's prompt used \d+ of 1000 tokens/);
   assert.equal(find(r, "context_warning").length, 1);
-  assert.match(r.text(), /context \d+%: near the limit; \/new starts a fresh conversation/);
+  assert.match(r.text(), /context \d+% \(\S+ of 1\.0k\): near the limit; \/new starts a fresh conversation/);
   assert.doesNotMatch(r.text(), /\n\n\n/); // the notes and footer lines never leave two blank lines in a row
 });
 
@@ -467,8 +472,8 @@ test("the meter is plain and has no /new hint in a one-off question", async () =
   const r = rig({ window: 100000, chat: false });
   r.faux.setResponses([fauxAssistantMessage("Fine.")]);
   await r.engine.ask("hi");
-  assert.match(r.text(), /context \d+%/);
-  assert.doesNotMatch(r.text(), /\/new/);
+  assert.match(r.text(), /tokens \S+ in · \S+ out \| context \d+% \(\S+ of 100\.0k\)/); // one-off: no session part (it equals the question)
+  assert.doesNotMatch(r.text(), /\/new|session/);
   assert.equal(find(r, "context_warning").length, 0);
 });
 
@@ -1285,7 +1290,7 @@ test("a formula from formulas.json is called, cited with its whole expression an
   assert.match(start.formulas.sha256, /^[0-9a-f]{64}$/);
   assert.equal(start.formulas.version, 1);
   // every switch that changes what happens to a question is recorded in one object, as the engine runs it
-  assert.deepEqual(start.features, { calcShape: "expr", calcDisplay: "readable", calcRefuse: true, ratioGuidance: false, emptyReplyNudge: true, fileListFirst: true, statementTool: false, figureFallback: "redact", readMinPages: 0, readSearchFirst: false });
+  assert.deepEqual(start.features, { calcShape: "expr", calcDisplay: "readable", calcRefuse: true, ratioGuidance: false, emptyReplyNudge: true, fileListFirst: true, statementTool: false, figureFallback: "redact", readMinPages: 0, readSearchFirst: false, tokenLimitQuestion: 0, tokenLimitSession: 0 });
 });
 
 test("features: one set of defaults (the settings'); a switch left out takes its default; those needing file access or the read check are off without them", async () => {
@@ -1299,4 +1304,93 @@ test("features: one set of defaults (the settings'); a switch left out takes its
   assert.equal(DEFAULT_FEATURES.readMinPages, 3);
   mk({ statementTool: true, fileListFirst: true, readSearchFirst: true, readMinPages: 0 }, false);
   assert.deepEqual([seen[1].features.statementTool, seen[1].features.fileListFirst, seen[1].features.readSearchFirst], [false, false, false]);
+});
+
+// Token usage (src/usage.ts): totals, the line under an answer, and the limits.
+const toolText = (r: Rig) => find(r, "message").filter((m) => m.data.message.role === "toolResult").map((m) => JSON.stringify(m.data.message.content));
+const promptOf = (u: any) => (u?.input ?? 0) + (u?.cacheRead ?? 0) + (u?.cacheWrite ?? 0);
+
+test("token usage: every reply is counted per question and per session, recorded in run_end and shown under the answer", async () => {
+  const r = rig({ chat: true });
+  r.faux.setResponses([fauxAssistantMessage([read], { stopReason: "toolUse" }), fauxAssistantMessage("Net sales were 32,765."), fauxAssistantMessage("Fine.")]);
+  assert.equal(await r.engine.ask("What were net sales in 2022?"), true);
+  assert.equal(await r.engine.ask("Thanks."), true);
+  const ends = find(r, "run_end");
+  const replies = find(r, "message").filter((m) => m.data.message.role === "assistant");
+  const first = ends[0].data.usage;
+  assert.equal(first.calls, 2);
+  assert.equal(first.input, promptOf(replies[0].data.message.usage) + promptOf(replies[1].data.message.usage)); // the log's own numbers, summed
+  assert.ok(first.output > 0);
+  assert.equal(ends[1].data.usage.calls, 1);
+  assert.equal(ends[1].data.sessionUsage.questions, 2);
+  assert.equal(ends[1].data.sessionUsage.calls, 3);
+  assert.equal(ends[1].data.sessionUsage.input, first.input + ends[1].data.usage.input);
+  assert.equal(ends[0].data.tokenLimit, undefined);
+  assert.match(r.text(), /tokens \S+ in · \S+ out \| session \S+ in · \S+ out \| context \d+% \(\S+ of \S+\)/);
+  assert.deepEqual(find(r, "session_start")[0].data.tokenLimits, { question: 0, session: 0 });
+  r.engine.usageCommand();
+  assert.match(r.text(), /Session: 2 questions, 3 model calls/);
+  assert.match(r.text(), /Limits: none/);
+});
+
+test("a question token limit: tools are refused with the token message, the model answers once, and the limit is reported", async () => {
+  const r = rig({ tokenLimitQuestion: 1 });
+  r.faux.setResponses([fauxAssistantMessage([read], { stopReason: "toolUse" }), fauxAssistantMessage("The page could not be read.")]);
+  assert.equal(await r.engine.ask("What were net sales in 2022?"), true);
+  assert.ok(toolText(r).some((t) => t.includes("quote figures as they are printed")));
+  assert.equal(find(r, "guard").filter((g) => g.data.kind === "blocked")[0].data.reason, "token limit reached (1 per question)");
+  assert.match(r.text(), /The page could not be read\./);
+  assert.match(r.text(), /\[limit\] Token limit reached \(1 per question\)/);
+  assert.doesNotMatch(r.text(), /one statement or page at a time/); // never the reading-budget note
+  const end = find(r, "run_end")[0].data;
+  assert.equal(end.outcome, "ok");
+  assert.equal(end.tokenLimit, "question");
+  assert.equal(find(r, "token_limit_low").length, 1); // the limit is below the first prompt: said once
+  assert.match(r.text(), /below the first prompt of a question/);
+});
+
+test("a token limit refuses the calculator too, and a tool call in the last reply stops the question with the token message", async () => {
+  const r = rig({ tokenLimitQuestion: 1 });
+  const calc = fauxToolCall("calculate", { inputs: { a: "1", b: "2" }, expr: "a + b" }, { id: "c1" });
+  r.faux.setResponses([fauxAssistantMessage([calc], { stopReason: "toolUse" }), fauxAssistantMessage([fauxToolCall("calculate", { inputs: { a: "1", b: "2" }, expr: "a * b" }, { id: "c2" })], { stopReason: "toolUse" })]);
+  assert.equal(await r.engine.ask("Add one and two."), false);
+  assert.equal(find(r, "guard").filter((g) => g.data.kind === "blocked")[0].data.tool, "calculate");
+  assert.equal(find(r, "run_end")[0].data.outcome, "guard_tripped");
+  assert.match(r.err.join("\n"), /Token limit reached \(1 per question\)/);
+  assert.doesNotMatch(r.err.join("\n"), /needed more steps/);
+});
+
+test("a token limit reached by a reply with no tool call: no figure repair, the answer is redacted, the limit is reported", async () => {
+  const r = rig({ tokenLimitQuestion: 1 });
+  r.faux.setResponses([fauxAssistantMessage("Net sales were 99,999.")]);
+  assert.equal(await r.engine.ask("What were net sales in 2022?"), true);
+  assert.equal(find(r, "gate_repair").length, 0); // a repair would cost more tokens past the limit
+  assert.doesNotMatch(r.text(), /99,999/); // the uncited figure is still taken out (redact mode)
+  assert.equal(find(r, "run_end")[0].data.tokenLimit, "question");
+  assert.match(r.text(), /\[limit\] Token limit reached/);
+});
+
+test("a token limit: an empty reply is not retried", async () => {
+  const r = rig({ tokenLimitQuestion: 1 });
+  r.faux.setResponses([fauxAssistantMessage(""), fauxAssistantMessage("Should not be asked.")]);
+  await r.engine.ask("What were net sales in 2022?");
+  assert.equal(find(r, "repair").length, 0);
+  assert.equal(find(r, "message").filter((m) => m.data.message.role === "assistant").length, 1);
+});
+
+test("a session token limit: the question that uses it up is answered; the next one is not sent", async () => {
+  const r = rig({ chat: true, tokenLimitSession: 1 });
+  r.faux.setResponses([fauxAssistantMessage("Fine."), fauxAssistantMessage("Should not be asked.")]);
+  assert.equal(await r.engine.ask("Hello."), true);
+  assert.equal(find(r, "run_end")[0].data.tokenLimit, "session");
+  assert.match(r.text(), /\[limit\] Token limit reached \(1 per session\)/);
+  assert.equal(await r.engine.ask("And again?"), false);
+  const end = find(r, "run_end")[1].data;
+  assert.equal(end.outcome, "guard_tripped");
+  assert.equal(end.reason, "token limit reached (1 per session)");
+  assert.equal(end.usage.calls, 0);
+  assert.equal(find(r, "message").filter((m) => m.data.message.role === "assistant").length, 1); // nothing was sent
+  assert.match(r.err.join("\n"), /this question was not sent/);
+  r.engine.newConversation(); // /new clears the conversation, not the session's tokens
+  assert.equal(await r.engine.ask("After /new?"), false);
 });

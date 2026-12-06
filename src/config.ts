@@ -59,6 +59,10 @@ export interface Config {
   skillsDirExplicit: boolean;
   /** FACTS (default off): ask keeps the cited figures of each answer for /facts save, auto saves them at once; either way /remember saves notes and `recall` looks them up (src/facts/). */
   facts: "off" | "ask" | "auto";
+  /** TOKEN_LIMIT_QUESTION (whole tokens, 0 = off, the default): tokens one question may use, prompt and output together (src/usage.ts). Checked between model calls. */
+  tokenLimitQuestion: number;
+  /** TOKEN_LIMIT_SESSION (whole tokens, 0 = off, the default): tokens one start of the harness may use; once used, no question is sent. */
+  tokenLimitSession: number;
   /** Override of the provider's reasoning-history policy (src/reasoning.ts); undefined means the profile default. */
   reasoningHistory?: "drop" | "latest" | "keep";
   /** How much of the earlier conversation the model is shown (src/contextSettings.ts). */
@@ -69,7 +73,7 @@ export interface Config {
 }
 
 /** The switches that change what happens to a question: the engine takes them as one object (src/engine.ts). */
-export type Features = Pick<Config, "calcShape" | "calcDisplay" | "calcRefuse" | "ratioGuidance" | "emptyReplyNudge" | "fileListFirst" | "statementTool" | "figureFallback" | "readMinPages" | "readSearchFirst">;
+export type Features = Pick<Config, "calcShape" | "calcDisplay" | "calcRefuse" | "ratioGuidance" | "emptyReplyNudge" | "fileListFirst" | "statementTool" | "figureFallback" | "readMinPages" | "readSearchFirst" | "tokenLimitQuestion" | "tokenLimitSession">;
 export const featuresOf = (c: Features): Features => ({
   calcShape: c.calcShape,
   calcDisplay: c.calcDisplay,
@@ -81,6 +85,8 @@ export const featuresOf = (c: Features): Features => ({
   figureFallback: c.figureFallback,
   readMinPages: c.readMinPages,
   readSearchFirst: c.readSearchFirst,
+  tokenLimitQuestion: c.tokenLimitQuestion,
+  tokenLimitSession: c.tokenLimitSession,
 });
 
 /**
@@ -149,6 +155,8 @@ export function configFrom(env: Readonly<Record<string, string | undefined>>, do
     skillsDirExplicit: r.settings.find((s) => s.name === "SKILLS_DIR")?.source !== "default",
     figureFallback: r.choice("FIGURE_FALLBACK", ["redact", "warn"] as const, "redact"),
     readMinPages: r.int("READ_MIN_PAGES", 0, 5, DEFAULT_READ_MIN_PAGES),
+    tokenLimitQuestion: r.int("TOKEN_LIMIT_QUESTION", 0, 1_000_000_000, 0),
+    tokenLimitSession: r.int("TOKEN_LIMIT_SESSION", 0, 1_000_000_000, 0),
     reasoningHistory: r.choice("REASONING_HISTORY", ["drop", "latest", "keep"] as const, undefined),
     statementTool: r.onOff("STATEMENT_TOOL", false, experiment),
     pageRerank: r.onOff("PAGE_RERANK", false, experiment),

@@ -330,3 +330,27 @@ test("engine without PAGE_RERANK: no page_rerank event, no pageRerank in session
   assert.deepEqual(strip(failing), strip(off), "a failing scorer leaves the audit trail as it was, apart from its own event");
   assert.equal(off.out.join(""), failing.out.join(""), "a failing scorer changes nothing the user sees");
 });
+
+test("scorer: the tokens each call used are returned, a cached page adds none, and pages scored before a failure still count", async () => {
+  const counted = (p: number) => ({ ok: true, status: 200, json: async () => ({ ...(await okReply(p).json()), prompt_eval_count: 700, eval_count: 1 }) });
+  const f = fakeFetch((n) => (n === 3 ? new Error("down") : counted(0.5)));
+  const scorer = createPageScorer({ baseUrl: "http://localhost:11434/v1", modelId: () => "gemma4:12b", scoringOff: GEMMA, fetchFn: f.fn });
+  const a = await scorer.score("Q", ["one", "two"]);
+  assert.deepEqual(a.tokens, { calls: 2, input: 1400, output: 2 });
+  const b = await scorer.score("Q", ["one", "three"]); // "one" is cached; "three" fails
+  assert.equal(b.ok, false);
+  assert.deepEqual(b.tokens, { calls: 0, input: 0, output: 0 });
+  const c = await scorer.score("Q", ["two", "four"]); // "two" cached, "four" scored
+  assert.deepEqual(c.tokens, { calls: 1, input: 700, output: 1 });
+});
+
+test("engine with PAGE_RERANK: the scoring tokens are in the question's and the session's usage", async () => {
+  const scorer = stubScorer((ex) => ({ ok: true, scores: ex.map(() => 0.5), ms: 7, cached: 0, tokens: { calls: ex.length, input: 1000, output: 3 } }));
+  const r = engineRig(scorer);
+  script(r);
+  await r.engine.ask(ASK);
+  const end = r.audit.find((a) => a.type === "run_end")!.data;
+  assert.deepEqual(end.usage.scoring, end.sessionUsage.scoring);
+  assert.equal(end.usage.scoring.input, 1000);
+  assert.equal(r.audit.find((a) => a.type === "page_rerank")!.data.tokens.input, 1000);
+});

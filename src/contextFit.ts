@@ -17,6 +17,13 @@ export function promptTokens(usage: TokenUsage | undefined): number {
   return (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
 }
 
+/** A token count in a few characters: 950, 7.4k, 1.05M. */
+export function compactTokens(n: number): string {
+  if (n < 1000) return String(Math.round(n));
+  if (n < 1_000_000) return `${(n / 1000).toFixed(1)}k`;
+  return `${(n / 1_000_000).toFixed(2)}M`;
+}
+
 export interface ContextWarning {
   used: number;
   window: number;
@@ -25,6 +32,9 @@ export interface ContextWarning {
 
 export interface ContextMeter {
   percent: number;
+  /** Tokens of the last call (prompt plus reply) and the window they are measured against. */
+  used: number;
+  window: number;
   /** At or past the near-limit share: the caller shows it as a warning. */
   high: boolean;
   text: string;
@@ -39,10 +49,13 @@ export function contextMeter(usage: TokenUsage | undefined, window: number, chat
   if (!(window > 0) || !(used > 0)) return undefined;
   const percent = Math.min(999, Math.round((100 * used) / window));
   const high = used >= NEAR_LIMIT * window;
+  const base = `context ${percent}% (${compactTokens(used)} of ${compactTokens(window)})`;
   return {
     percent,
+    used,
+    window,
     high,
-    text: high ? `context ${percent}%: near the limit${chat ? "; /new starts a fresh conversation" : ""}` : `context ${percent}%`,
+    text: high ? `${base}: near the limit${chat ? "; /new starts a fresh conversation" : ""}` : base,
   };
 }
 

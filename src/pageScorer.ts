@@ -10,7 +10,7 @@
 //   BM25's order. After `maxFailedSearches` failed searches in a row the scorer switches itself off for the session (one note in
 //   the result). Notes travel in results so that the engine prints them: nothing here writes to the terminal.
 import { isLoopbackUrl } from "./config.ts";
-import { scoringPrompt, yesProbability, type PageScoring, type ScoreResult } from "./documents/rerank.ts";
+import { scoringPrompt, yesProbability, type PageScoring, type ScoreResult, type ScoreTokens } from "./documents/rerank.ts";
 
 export interface PageScorerOptions {
   /** The OpenAI-compatible base URL of the Ollama server (`.../v1`); the native route is derived from it. Must be on this machine. */
@@ -39,7 +39,7 @@ export function createPageScorer(o: PageScorerOptions): PageScoring {
   let failedInARow = 0;
   let disabled = false;
 
-  async function one(id: string, off: Record<string, unknown>, question: string, extract: string, signal: AbortSignal): Promise<number> {
+  async function one(id: string, off: Record<string, unknown>, question: string, extract: string, signal: AbortSignal, spent: ScoreTokens): Promise<number> {
     const res = await doFetch(url, {
       method: "POST",
       redirect: "error",
@@ -57,6 +57,10 @@ export function createPageScorer(o: PageScorerOptions): PageScoring {
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const j: any = await res.json();
+    // What the call used, as Ollama's native route reports it (prompt and generated tokens); counted before the reply is judged.
+    spent.calls++;
+    spent.input += Number.isFinite(j?.prompt_eval_count) ? j.prompt_eval_count : 0;
+    spent.output += Number.isFinite(j?.eval_count) ? j.eval_count : 0;
     const p = yesProbability(j?.logprobs?.[0]?.top_logprobs ?? []);
     if (p === undefined) throw new Error("no yes/no token in the reply");
     return p;
@@ -75,6 +79,7 @@ export function createPageScorer(o: PageScorerOptions): PageScoring {
       if (disabled) return { ok: false, error: "switched off for this session after repeated failures", ms: 0 };
       const scores: number[] = [];
       let cached = 0;
+      const tokens: ScoreTokens = { calls: 0, input: 0, output: 0 };
       try {
         const all = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(budget)]);
         for (const extract of extracts) {
@@ -85,22 +90,22 @@ export function createPageScorer(o: PageScorerOptions): PageScoring {
             cached++;
             continue;
           }
-          const p = await one(id, off, question, extract, all);
+          const p = await one(id, off, question, extract, all, tokens);
           if (cache.size >= maxCache) cache.clear();
           cache.set(key, p);
           scores.push(p);
         }
         failedInARow = 0;
-        return { ok: true, scores, ms: Date.now() - t, cached };
+        return { ok: true, scores, ms: Date.now() - t, cached, tokens };
       } catch (err) {
-        if (signal?.aborted) return { ok: false, error: "aborted", ms: Date.now() - t }; // the user stopped the question: not a failure of the scorer
+        if (signal?.aborted) return { ok: false, error: "aborted", ms: Date.now() - t, tokens }; // the user stopped the question: not a failure of the scorer
         const message = err instanceof Error ? err.message : String(err);
         let note: string | undefined;
         if (++failedInARow >= maxFailed && !disabled) {
           disabled = true;
           note = "Page ranking is switched off for this session: it failed repeatedly. Searches use the plain order.";
         }
-        return { ok: false, error: message.slice(0, 160), ms: Date.now() - t, ...(note ? { note } : {}) };
+        return { ok: false, error: message.slice(0, 160), ms: Date.now() - t, tokens, ...(note ? { note } : {}) };
       }
     },
   };

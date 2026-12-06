@@ -78,7 +78,7 @@ export function searchTool(docs: DocStore, visits?: PageVisits, build: (pages: r
         const question = questionForScoring(rerank.question());
         if (candidates.length > 1 && question) {
           const res = await rerank.scorer.score(question, candidates.map((h) => extractOf(doc.pages[h.page - 1] ?? "", h.snippet)), signal);
-          const event = { path: params.path, query, candidates: candidates.map((h) => h.page), ms: res.ms };
+          const event = { path: params.path, query, candidates: candidates.map((h) => h.page), ms: res.ms, ...(res.tokens ? { tokens: res.tokens } : {}) }; // tokens: the engine adds them to the usage tally
           if (!res.ok && res.note) rerank.note?.(res.note);
           if (res.ok) {
             if (res.cached < res.scores.length) rerank.note?.(`ranked ${res.scores.length} matching pages by fit to the question in ${(res.ms / 1000).toFixed(1)} s`);

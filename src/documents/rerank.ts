@@ -57,8 +57,18 @@ export function orderPages<T>(hits: readonly T[], scores: readonly number[], sho
     .map((x) => x.hit);
 }
 
-/** `note` (failures only): a one-time line for the user, shown through the engine's printer (the model is not validated; scoring was switched off). */
-export type ScoreResult = { ok: true; scores: number[]; ms: number; cached: number } | { ok: false; error: string; ms: number; note?: string };
+/** What the scoring calls of one search used, as the server reported it (a call that failed reports nothing). */
+export interface ScoreTokens {
+  calls: number;
+  input: number;
+  output: number;
+}
+
+/**
+ * `note` (failures only): a one-time line for the user, shown through the engine's printer (the model is not validated; scoring
+ * was switched off). `tokens`: on a failure too, since pages scored before it still used tokens.
+ */
+export type ScoreResult = { ok: true; scores: number[]; ms: number; cached: number; tokens?: ScoreTokens } | { ok: false; error: string; ms: number; note?: string; tokens?: ScoreTokens };
 
 /** Scores page extracts for one question (src/pageScorer.ts). It never throws: a failure is a result, and the search keeps BM25's order. */
 export interface PageScoring {

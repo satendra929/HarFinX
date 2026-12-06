@@ -175,7 +175,7 @@ async function main(): Promise<void> {
   const formulasLine = formulasBanner(FORMULA_REPORT);
   if (formulasLine) console.log(formulasLine);
   if (factStore) console.log(dim(`Saved facts: ${cfg.facts} mode, ${factStore.facts().length} facts and ${factStore.notes().length} notes in this workspace${factStore.skipped ? ` (${factStore.skipped} unreadable lines skipped)` : ""}`));
-  console.log(dim(`Commands: /model (list or switch the model), /context (memory level), /settings (every setting and where it came from), /files (list the files and the filing each is), /skills (the loaded skills), /formulas (every calculator formula; /formulas <name> for one)${factStore ? ", /facts (saved facts; /facts save, /facts forget <id>), /remember <note>" : ""}, /new (clear conversation), exit. Ctrl+C stops an answer; at the prompt it quits.\n`));
+  console.log(dim(`Commands: /model (list or switch the model), /context (memory level), /usage (tokens used and the limits), /settings (every setting and where it came from), /files (list the files and the filing each is), /skills (the loaded skills), /formulas (every calculator formula; /formulas <name> for one)${factStore ? ", /facts (saved facts; /facts save, /facts forget <id>), /remember <note>" : ""}, /new (clear conversation), exit. Ctrl+C stops an answer; at the prompt it quits.\n`));
 
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   rl.on("SIGINT", () => {
@@ -203,6 +203,11 @@ async function main(): Promise<void> {
     }
     if (line === "/context" || line.startsWith("/context ")) {
       engine.contextCommand(line.slice("/context".length).trim());
+      if (auditStopped()) break;
+      continue;
+    }
+    if (line === "/usage") {
+      engine.usageCommand();
       if (auditStopped()) break;
       continue;
     }
