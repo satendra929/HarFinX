@@ -13,7 +13,8 @@ export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.
  * saved there must come back only through `recall`, which checks it on its page, never as file text the model could quote.
  */
 export const HARNESS_DIR = ".harfinx";
-const isHarnessPath = (rel: string): boolean => fold(rel.split(/[\\/]+/).find((s) => s !== "" && s !== ".") ?? "") === HARNESS_DIR;
+// Any segment, not only the first: a folder inside the workspace may be another workspace with its own saved facts.
+const isHarnessPath = (rel: string): boolean => rel.split(/[\\/]+/).some((s) => fold(s) === HARNESS_DIR);
 
 export interface ReadOptions {
   signal?: AbortSignal;

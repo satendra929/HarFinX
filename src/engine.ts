@@ -182,9 +182,23 @@ export interface EngineOptions {
   sessionStart?: Record<string, unknown>;
 }
 
+/** Why a call was refused: a question or `/files` is still running (one at a time per engine), or the engine was closed. */
+export type EngineStateCode = "busy" | "closed";
+
+function stateError(code: EngineStateCode): Error & { code: EngineStateCode } {
+  const text = code === "busy" ? "A question or command is still running in this session." : "This session is closed.";
+  return Object.assign(new Error(text), { code });
+}
+
 export interface Engine {
-  /** Sends one question and streams the reply; false when the question did not end well. */
+  /** Sends one question and streams the reply; false when the question did not end well. Rejects with code "busy" or "closed". */
   ask(text: string): Promise<boolean>;
+  /** A question or `/files` is running. */
+  readonly busy: boolean;
+  /** Stops what runs (whether or not the model is streaming), waits for it, writes `session_end`; nothing runs after it. Idempotent. */
+  close(): Promise<void>;
+  /** The model in use (changes with useModel). */
+  modelId(): string;
   readonly agent: Agent;
   readonly ledger: Ledger;
   readonly visits: PageVisits;
@@ -207,8 +221,8 @@ export interface Engine {
   factsCommand(arg: string): void;
   /** /remember <text>: saves the user's own words as a note. */
   rememberCommand(text: string): void;
-  /** /model: continues the conversation with another model (the caller has built it and its stream function). */
-  useModel(model: Model<any>, modelId: string, reasoning: ReasoningProfile): void;
+  /** /model: continues the conversation with another model. With `streamFn`, the agent calls the new client from the next request on. */
+  useModel(model: Model<any>, modelId: string, reasoning: ReasoningProfile, streamFn?: StreamFn): void;
 }
 
 export function createEngine(opts: EngineOptions): Engine {
@@ -227,8 +241,38 @@ export function createEngine(opts: EngineOptions): Engine {
   let looking: AbortController | undefined; // set while the first question reads the covers of the workspace's PDFs
   let noThinkNext = false; // set only during the one-off retry in ask()
   let serverContextChecked = false; // the loaded window is compared with the assumed one once per model (reset by a model switch)
+  // Lifecycle: one call that awaits (a question or /files) at a time; close() stops it, waits for it, then writes session_end.
+  let busy = false;
+  let inFlight: Promise<unknown> | undefined;
+  let closing = false; // close() has started: every guarded call is refused
+  let ended = false; // session_end is written: nothing more is recorded
+  let closed: Promise<void> | undefined;
+  function assertIdle(): void {
+    if (closing) throw stateError("closed");
+    if (busy) throw stateError("busy");
+  }
+  /** Runs one awaiting call as the engine's only one; busy is set before the call starts. */
+  function exclusive<T>(run: () => Promise<T>): Promise<T> {
+    try {
+      assertIdle();
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    busy = true;
+    const p = (async () => {
+      try {
+        return await run();
+      } finally {
+        busy = false;
+        inFlight = undefined;
+      }
+    })();
+    inFlight = p;
+    return p;
+  }
   function record(type: string, data: Record<string, unknown> = {}): void {
-    if (auditError) return;
+    if (auditError || ended) return;
+    if (closing && !busy) return; // while closing, only the call being stopped still records (its run_end lands before session_end)
     try {
       opts.audit.write(type, data);
     } catch (err) {
@@ -598,6 +642,7 @@ export function createEngine(opts: EngineOptions): Engine {
   // shown (`failure` then holds only a thrown request). The caller records its own event first, so the log reads as before.
   async function secondTry(text: string): Promise<{ stopped: boolean; failure?: string; answer: string; snapshot: typeof agent.state.messages }> {
     const snapshot = agent.state.messages.slice();
+    if (userAborted || closing) return { stopped: true, answer: "", snapshot }; // no new model turn after a stop (the callers check first; this is the backstop)
     const msg = harnessMessage(text);
     record("message", { message: msg });
     pendingAnswer = "";
@@ -647,7 +692,7 @@ export function createEngine(opts: EngineOptions): Engine {
     // listed pages, before the figure gate looks at it. A second try that fails leaves the conversation; the first answer stands.
     let readNudged = false;
     const minPages = f.readMinPages;
-    if (minPages > 0 && !halted && !auditError && !userAborted && !guard.blocked && answer.trim() && !isShortAnswer(answerShape(answer))) {
+    if (minPages > 0 && !halted && !auditError && !userAborted && !closing && !guard.blocked && answer.trim() && !isShortAnswer(answerShape(answer))) {
       const room = DEFAULT_LIMITS.maxCallsPerRun - guard.calls; // the nudge may not push the question past its call limit
       // A search listed pages that were not opened: name them. No search ran at all (the model read a page by number, or answered
       // from the conversation) and the conversation is about a file: ask for a search first (it needs a call for the search and one to read).
@@ -669,7 +714,7 @@ export function createEngine(opts: EngineOptions): Engine {
       }
     }
     failing = look("first", answer);
-    if (failing.length && !halted && !auditError && !tokenStop) { // tokenStop: the read nudge may have reached a token limit
+    if (failing.length && !halted && !auditError && !tokenStop && !userAborted && !closing) { // tokenStop: the read nudge may have reached a token limit; a stop between replies sets userAborted after `halted` was taken
       const message = repairMessage(failing, !guard.blocked); // a page read would be refused once the reading budget is spent
       record("gate_repair", { figures: failing.length, text: message });
       const t = await secondTry(message);
@@ -743,8 +788,9 @@ export function createEngine(opts: EngineOptions): Engine {
     record("answer_shown", { text, repaired: draftShown === "repaired", draft: draftShown, readNudged, redacted: removed, withheld });
   }
 
-  // Sends one prompt, streams the reply, reports errors (prompt() does not throw on model errors).
-  async function ask(text: string): Promise<boolean> {
+  // Sends one prompt, streams the reply, reports errors (prompt() does not throw on model errors). One at a time (exclusive).
+  const ask = (text: string): Promise<boolean> => exclusive(() => askOnce(text));
+  async function askOnce(text: string): Promise<boolean> {
     guard.startRun();
     view.beginQuestion();
     refs.reset();
@@ -803,7 +849,7 @@ export function createEngine(opts: EngineOptions): Engine {
         runawayReason = undefined;
         return r;
       },
-      halted: () => userAborted || !!auditError || !!guard.tripped || !!tokenStop, // at a token limit there is no retry
+      halted: () => userAborted || closing || !!auditError || !!guard.tripped || !!tokenStop, // at a token limit there is no retry
       // A retry starts here (this is switched on only for it): the reply it replaces is dropped, so its reference numbers go with it.
       setNoThink: (on) => {
         noThinkNext = on;
@@ -839,7 +885,7 @@ export function createEngine(opts: EngineOptions): Engine {
 
     // Once per model: ask the model server which window it really loaded. If it differs from the assumed one, warn
     // and use the server's figure from here on (src/ollamaContext.ts). A failure here never affects the answer.
-    if (opts.serverContext && !serverContextChecked && !userAborted && !auditError && !failed) {
+    if (opts.serverContext && !serverContextChecked && !userAborted && !closing && !auditError && !failed) {
       serverContextChecked = true;
       const actual = await opts.serverContext(modelId);
       const warning = contextMismatchWarning(agent.state.model.contextWindow, actual, modelId);
@@ -862,7 +908,7 @@ export function createEngine(opts: EngineOptions): Engine {
 
     // After an answer that ended normally: the warning line of FIGURE_FALLBACK=warn, the references, and two counts for the log.
     // Each in its own try: none of them changes the answer, and a failure in one never hides another.
-    if (!userAborted && !tripped && !auditError && !stuck && !failed) {
+    if (!userAborted && !closing && !tripped && !auditError && !stuck && !failed) {
       if (warnFailing.length) foot(warnLine(untracedWarning(warnFailing))); // FIGURE_FALLBACK=warn: the answer was shown with its uncited figures
       // The provenance count (src/check.ts): log only. It keeps its input (all assistant text of the question) so runs stay
       // comparable; what is shown was decided by the gate (`gate_decision`, `answer_shown`).
@@ -960,10 +1006,12 @@ export function createEngine(opts: EngineOptions): Engine {
   // /facts and /remember (src/facts/session.ts); with FACTS off they say how to turn it on.
   const factsSay = (line: string) => out.line(dim(cleanForTerminal(line)));
   function factsCommand(arg: string): void {
+    if (arg.trim()) assertIdle(); // save or forget changes the store; the listing does not
     if (factsSession) factsSession.command(arg, factsSay);
     else factsSay(FACTS_OFF);
   }
   function rememberCommand(text: string): void {
+    assertIdle();
     if (factsSession) factsSession.remember(text, factsSay);
     else factsSay(FACTS_OFF);
   }
@@ -976,6 +1024,7 @@ export function createEngine(opts: EngineOptions): Engine {
   // /context shows the memory level and numbers; /context <auto|strict|balanced|lenient|off> changes the level for this session.
   function contextCommand(arg: string): void {
     if (arg) {
+      assertIdle();
       const next = arg.toLowerCase();
       if (!CONTEXT_MODES.includes(next as ContextMode)) {
         out.line(dim(`Unknown level "${oneLine(arg, 20)}". Use one of: ${CONTEXT_MODES.join(", ")}.`));
@@ -993,12 +1042,13 @@ export function createEngine(opts: EngineOptions): Engine {
   // /usage: the session's tokens, the last question's, the context at the last call (after /model: against the new window) and the limits.
   function usageCommand(): void {
     const meter = contextMeter(lastUsage(), agent.state.model.contextWindow);
-    record("usage_command", { session });
+    record("usage_command", { sessionUsage: session }); // not `session`: that is the audit envelope's own key (src/audit.ts)
     for (const l of usageReport(session, session.questions ? question : undefined, meter, limits)) out.line(dim(l));
   }
 
   // /files shows what list_files would show the model: every file with its size and, for PDFs, the filing read from the cover.
-  async function filesCommand(): Promise<void> {
+  const filesCommand = (): Promise<void> => exclusive(filesOnce); // it awaits the cover reads and then records: one at a time, like a question
+  async function filesOnce(): Promise<void> {
     if (!opts.filesEnabled) {
       out.line(dim("File access is off for this model, so no files are listed."));
       return;
@@ -1011,6 +1061,31 @@ export function createEngine(opts: EngineOptions): Engine {
 
   return {
     ask,
+    get busy() {
+      return busy;
+    },
+    close() {
+      closed ??= (async () => {
+        closing = true; // from here every guarded call is refused
+        if (inFlight) {
+          // A stop that holds between replies too (stop() acts only while the model streams or the covers are read).
+          userAborted = true;
+          looking?.abort();
+          agent.abort();
+          await inFlight.catch(() => undefined);
+        }
+        if (!auditError) {
+          try {
+            opts.audit.write("session_end", {});
+          } catch (err) {
+            auditError = err instanceof Error ? err.message : String(err);
+          }
+        }
+        ended = true;
+      })();
+      return closed;
+    },
+    modelId: () => modelId,
     agent,
     ledger,
     visits,
@@ -1028,6 +1103,7 @@ export function createEngine(opts: EngineOptions): Engine {
       return true;
     },
     newConversation() {
+      assertIdle();
       lastFile = undefined;
       listingSent = false;
       calcCalls = 0;
@@ -1047,9 +1123,11 @@ export function createEngine(opts: EngineOptions): Engine {
       record("skills_command", { loaded: skillCatalog.skills.length, rejected: skillCatalog.rejected.length, offered: skillsOn });
       for (const l of skillsListing(skillCatalog, opts.filesEnabled)) out.line(dim(l));
     },
-    useModel(next, nextId, nextReasoning) {
+    useModel(next, nextId, nextReasoning, nextStream) {
+      assertIdle();
       const from = modelId;
       agent.state.model = next;
+      if (nextStream) agent.streamFunction = nextStream; // Pi reads it on every run, so the next request goes to the new client
       model = next;
       serverContextChecked = false;
       modelId = nextId;

@@ -1,24 +1,18 @@
-// The terminal side of HarFinX: arguments, configuration, the chat loop and its commands. The work around a question
-// (agent, tools, guard, checks, references, audit) is in src/engine.ts, so it can run in tests with a scripted model.
-import fs from "node:fs";
+// The terminal side of HarFinX: arguments, configuration, the banners, the chat loop and its commands. Opening a session (model,
+// workspace, audit log, skills, facts) is in src/session.ts; the work around a question (agent, tools, guard, checks, references,
+// audit) is in src/engine.ts, so both can run in tests with a scripted model.
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
-import { featuresOf, isLoopbackUrl, loadConfig, settingsForAudit, withoutCredentials, type Provider } from "./config.ts";
+import { loadConfig, type Provider } from "./config.ts";
 import { settingsListing } from "./switches.ts";
-import { createModelFor } from "./model.ts";
 import { aliasOf, findInstalled, listInstalledModels, parseArgs, resolveModel } from "./modelChoice.ts";
-import { ensureWorkspaceDir, openWorkspace, PROJECT_ROOT } from "./workspace.ts";
-import { createAuditLog } from "./audit.ts";
-import { reasoningProfile } from "./reasoning.ts";
+import { PROJECT_ROOT } from "./workspace.ts";
 import { friendlyError } from "./errors.ts";
-import { serverContext } from "./ollamaContext.ts";
-import { createEngine, dim } from "./engine.ts";
-import { createPageScorer } from "./pageScorer.ts";
-import { discoverSkills } from "./skills/catalog.ts";
+import { dim } from "./engine.ts";
+import { createSession } from "./session.ts";
 import { skillsBanner } from "./skills/listing.ts";
 import { FORMULA_REPORT, FUNCTIONS } from "./calc/functions.ts";
 import { formulasBanner, formulasListing } from "./calc/formulas.ts";
-import { FactStore, type FactsMode } from "./facts/store.ts";
 
 /** Where a cloud provider's model is chosen (the model is fixed for a run; only Ollama can switch). */
 const CLOUD_MODEL_HINT: Record<Exclude<Provider, "ollama">, string> = {
@@ -34,80 +28,26 @@ async function main(): Promise<void> {
   if (parsed.error) throw new Error(parsed.error);
   const cfg = loadConfig({ model: parsed.model });
   if (parsed.model && cfg.provider !== "ollama") throw new Error(`--model applies to local Ollama models. ${CLOUD_MODEL_HINT[cfg.provider]}`);
-  // `models` and `modelId` change when the user switches model with /model (Ollama only).
-  let { models, model } = createModelFor(cfg);
-  let modelId = cfg.provider === "ollama" ? cfg.ollamaModel : cfg.provider === "bedrock" ? cfg.bedrockModel : cfg.anthropicModel;
-  // Provider- and model-specific reasoning settings live in one place (src/reasoning.ts); REASONING_HISTORY overrides the policy.
-  const reasoning = reasoningProfile(cfg.provider, cfg.reasoningHistory, modelId);
 
-  // The single folder the harness may touch. Refuses to start if it is missing or too broad.
-  // Tools receive this handle; nothing else may read user files.
-  const created = ensureWorkspaceDir(cfg.workspaceDir);
-  if (created) console.log(dim(`Created workspace folder: ${created}`));
-  const workspace = openWorkspace(cfg.workspaceDir);
-
-  // Audit log: every write must succeed. On failure the run is aborted and nothing further runs
-  // without a record (fail closed).
-  const audit = createAuditLog(cfg.auditDir, workspace.root);
-
-  // Skills (src/skills/): read once, here. A skills folder that overlaps the workspace or the audit folder, or lies outside the
-  // project, stops startup like those two do; a bad skill is only skipped and reported (/skills, the audit log).
-  const skills = discoverSkills({ dir: cfg.skillsDir, workspaceRoot: workspace.root, auditDir: path.resolve(PROJECT_ROOT, cfg.auditDir), explicit: cfg.skillsDirExplicit });
-
-  // File tools work with every model, in the workspace folder only. For a model that is not on this machine the start says
-  // that what it reads is sent to the provider; ALLOW_CLOUD_FILES=off is the opt-out.
-  const modelIsLocal = cfg.provider === "ollama" && isLoopbackUrl(cfg.ollamaBaseUrl);
-  const filesEnabled = modelIsLocal || cfg.allowCloudFiles;
+  // One session (src/session.ts): the model client, the workspace (the single folder the harness may touch), the audit log
+  // (fail closed), the skills, the page scorer, the saved facts and the engine. Startup notes are printed as they happen.
+  const session = createSession({
+    config: cfg,
+    workspaceDir: path.resolve(PROJECT_ROOT, cfg.workspaceDir), // relative paths resolve against the project, not the cwd
+    note: (line) => console.log(dim(line)),
+    chat: !parsed.prompt,
+    links: linkSupported,
+  });
+  const { engine } = session;
+  const { modelIsLocal, filesEnabled, skills, facts } = session.info;
+  const modelId = () => engine.modelId();
+  // For a model that is not on this machine the start says that what it reads is sent to the provider.
   const workspaceLine = !filesEnabled
     ? "File access: OFF (ALLOW_CLOUD_FILES=off): this model is not on this machine, so no workspace file is read."
     : modelIsLocal
-      ? `Workspace (the only folder the harness may read): ${workspace.root}`
-      : `Workspace (the only folder the harness may read): ${workspace.root}. Files the model reads there are sent to the provider; put only the files you mean to share in it.`;
-
-  // PAGE_RERANK=on: `search` re-ranks its pages with the chat model itself. Only with a model on this machine and file tools on.
-  let pageRerank: ReturnType<typeof createPageScorer> | undefined;
-  if (cfg.pageRerank) {
-    if (cfg.provider === "ollama" && modelIsLocal && filesEnabled) {
-      pageRerank = createPageScorer({ baseUrl: cfg.ollamaBaseUrl, modelId: () => modelId, scoringOff: (id) => reasoningProfile("ollama", undefined, id).scoringOff });
-    } else {
-      console.log(dim("PAGE_RERANK=on is ignored: it needs a local Ollama model and file tools."));
-    }
-  }
-
-  // Saved facts (src/facts/): read from the workspace's harness folder only when FACTS is ask or auto and file tools are on. A file
-  // that cannot be read stops the start; a bad line is only skipped and counted (/facts).
-  const factStore = cfg.facts !== "off" && filesEnabled ? FactStore.open(workspace.root) : undefined;
-  if (cfg.facts !== "off" && !filesEnabled) console.log(dim(`FACTS=${cfg.facts} is ignored: saved facts need file access.`));
-
-  const version = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "package.json"), "utf8")).version;
-  const engine = createEngine({
-    provider: cfg.provider,
-    model,
-    modelId,
-    reasoning,
-    streamFn: (m, c, o) => models.streamSimple(m, c, o), // reads the current `models`, so /model can swap it
-    workspace,
-    audit,
-    filesEnabled,
-    skills,
-    features: featuresOf(cfg),
-    ...(pageRerank ? { pageRerank } : {}),
-    ...(factStore ? { facts: { mode: cfg.facts as FactsMode, store: factStore } } : {}),
-    context: cfg.context,
-    chat: !parsed.prompt,
-    links: linkSupported,
-    serverContext: cfg.provider === "ollama" ? (id) => serverContext(cfg.ollamaBaseUrl, id) : undefined,
-    sessionStart: {
-      harness: version,
-      node: process.version,
-      provider: cfg.provider,
-      ...(cfg.provider === "ollama" ? { ollamaBaseUrl: withoutCredentials(cfg.ollamaBaseUrl) } : {}),
-      ...(cfg.provider === "bedrock" ? { bedrockRegion: cfg.bedrockRegion } : {}),
-      workspace: workspace.root,
-      settings: settingsForAudit(cfg.settings), // every setting, where it came from; a secret only as set or not set
-    },
-  });
-  const { ask, record } = engine;
+      ? `Workspace (the only folder the harness may read): ${session.workspaceRoot}`
+      : `Workspace (the only folder the harness may read): ${session.workspaceRoot}. Files the model reads there are sent to the provider; put only the files you mean to share in it.`;
+  const { ask } = engine;
 
   // /model: list the models installed in Ollama, or switch to one for the rest of the session. The conversation
   // continues; the reasoning settings follow the new model. Only at the prompt, never during an answer.
@@ -120,14 +60,14 @@ async function main(): Promise<void> {
     try {
       installed = await listInstalledModels(cfg.ollamaBaseUrl);
     } catch (err) {
-      console.error(`Could not list the installed models: ${friendlyError(err instanceof Error ? err.message : String(err), cfg.provider, modelId)}`);
+      console.error(`Could not list the installed models: ${friendlyError(err instanceof Error ? err.message : String(err), cfg.provider, modelId())}`);
       return;
     }
     if (!arg) {
       console.log("Installed models:");
       installed.forEach((m, i) => {
         const short = aliasOf(m);
-        console.log(`  ${i + 1}. ${m}${short ? ` (${short})` : ""}${m === modelId ? "   <- in use" : ""}`);
+        console.log(`  ${i + 1}. ${m}${short ? ` (${short})` : ""}${m === modelId() ? "   <- in use" : ""}`);
       });
       console.log(dim("Switch with /model <number, short name or tag>, for example /model gemma"));
       return;
@@ -137,28 +77,25 @@ async function main(): Promise<void> {
       console.error(/^\d+$/.test(arg) ? `There is no model number ${arg}. Type /model to see the list.` : `"${arg}" is not installed. Install it with: ollama pull ${resolveModel(arg)}`);
       return;
     }
-    if (target === modelId) {
-      console.log(dim(`Already using ${modelId}.`));
+    if (target === modelId()) {
+      console.log(dim(`Already using ${modelId()}.`));
       return;
     }
-    const next = createModelFor({ ...cfg, ollamaModel: target });
-    models = next.models;
-    modelId = target;
-    engine.useModel(next.model, target, reasoningProfile(cfg.provider, cfg.reasoningHistory, target));
-    console.log(dim(`Now using ${modelId}. The conversation continues; /new starts a fresh one.`));
+    session.switchModel(target);
+    console.log(dim(`Now using ${modelId()}. The conversation continues; /new starts a fresh one.`));
   }
 
   // One-off mode: npm start -- [--model name] "question"
   if (parsed.prompt) {
-    if (!modelIsLocal) console.error(`${cfg.provider}/${modelId}: ${workspaceLine}`); // stderr, plain text: the answer on stdout stays clean for scripts and redirects
+    if (!modelIsLocal) console.error(`${cfg.provider}/${modelId()}: ${workspaceLine}`); // stderr, plain text: the answer on stdout stays clean for scripts and redirects
     process.exitCode = (await ask(parsed.prompt)) ? 0 : 1;
-    record("session_end");
+    await session.close();
     return;
   }
 
   // Chat mode
   if (!cfg.envFileFound) console.log(dim("No .env found: settings come from the environment or their defaults (/settings lists them; .env.example explains each)."));
-  console.log(`HarFinX chat —${cfg.provider}/${modelId}`);
+  console.log(`HarFinX chat —${cfg.provider}/${modelId()}`);
   console.log(
     modelIsLocal
       ? dim("Model: local (nothing leaves this machine)")
@@ -169,13 +106,13 @@ async function main(): Promise<void> {
           : "Model: CLOUD (prompts and any file contents are sent to the provider)",
   );
   console.log(modelIsLocal ? dim(workspaceLine) : workspaceLine);
-  console.log(dim(`Audit log: ${audit.path}`));
+  console.log(dim(`Audit log: ${session.auditPath}`));
   const skillsLine = skillsBanner(skills, filesEnabled);
   if (skillsLine) console.log(dim(skillsLine));
   const formulasLine = formulasBanner(FORMULA_REPORT);
   if (formulasLine) console.log(formulasLine);
-  if (factStore) console.log(dim(`Saved facts: ${cfg.facts} mode, ${factStore.facts().length} facts and ${factStore.notes().length} notes in this workspace${factStore.skipped ? ` (${factStore.skipped} unreadable lines skipped)` : ""}`));
-  console.log(dim(`Commands: /model (list or switch the model), /context (memory level), /usage (tokens used and the limits), /settings (every setting and where it came from), /files (list the files and the filing each is), /skills (the loaded skills), /formulas (every calculator formula; /formulas <name> for one)${factStore ? ", /facts (saved facts; /facts save, /facts forget <id>), /remember <note>" : ""}, /new (clear conversation), exit. Ctrl+C stops an answer; at the prompt it quits.\n`));
+  if (facts) console.log(dim(`Saved facts: ${facts.mode} mode, ${facts.facts} facts and ${facts.notes} notes in this workspace${facts.skipped ? ` (${facts.skipped} unreadable lines skipped)` : ""}`));
+  console.log(dim(`Commands: /model (list or switch the model), /context (memory level), /usage (tokens used and the limits), /settings (every setting and where it came from), /files (list the files and the filing each is), /skills (the loaded skills), /formulas (every calculator formula; /formulas <name> for one)${facts ? ", /facts (saved facts; /facts save, /facts forget <id>), /remember <note>" : ""}, /new (clear conversation), exit. Ctrl+C stops an answer; at the prompt it quits.\n`));
 
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   rl.on("SIGINT", () => {
@@ -250,7 +187,7 @@ async function main(): Promise<void> {
     process.stdout.write("\n");
     if (engine.auditError()) break; // ask() already reported it
   }
-  record("session_end");
+  await session.close();
   rl.close();
 }
 

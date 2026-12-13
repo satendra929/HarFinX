@@ -15,7 +15,8 @@ export interface AuditLog {
   write(type: string, data?: Record<string, unknown>): void;
 }
 
-const ENVELOPE = ["v", "seq", "ts", "session", "type"];
+/** The keys every record carries; a record's own data may not use them (the write throws). */
+export const ENVELOPE: readonly string[] = ["v", "seq", "ts", "session", "type"];
 
 /**
  * Create the audit folder if needed and open a new session file inside it.

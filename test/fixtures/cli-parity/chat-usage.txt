@@ -1,0 +1,27 @@
+exit code: 0
+--- stdout ---
+HarFinX chat —ollama/gemma4:12b
+[2mModel: local (nothing leaves this machine)[0m
+[2mWorkspace (the only folder the harness may read): <TMP>/ws[0m
+[2mAudit log: <TMP>/audit/session-<ID>.jsonl[0m
+[2mCommands: /model (list or switch the model), /context (memory level), /usage (tokens used and the limits), /settings (every setting and where it came from), /files (list the files and the filing each is), /skills (the loaded skills), /formulas (every calculator formula; /formulas <name> for one), /new (clear conversation), exit. Ctrl+C stops an answer; at the prompt it quits.
+[0m
+you> 
+[2m→ read notes.txt[0m
+[2mwriting…[0m
+Revenue in 2023 was $1,234 million[2m[1][0m.
+
+[2m  [1]  notes.txt[0m
+[2m    Revenue in 2023 was [$1,234 million], up from $1,100 million in 2022.[0m
+[2mFigures are matched by value on the page: check the row and column.[0m
+[2mtokens 2.5k in · 40 out | session 2.5k in · 40 out | context 8% (1.3k of 16.4k)[0m
+
+you> [2mSession: 1 question, 2 model calls[0m
+[2m  input   2,500 tokens[0m
+[2m  output  40 tokens[0m
+[2mLast question: 2,500 in · 40 out, 2 model calls[0m
+[2mContext at the last call: 1,320 of 16,384 tokens (8%)[0m
+[2mLimits: none (TOKEN_LIMIT_QUESTION, TOKEN_LIMIT_SESSION)[0m
+you> 
+--- stderr ---
+

@@ -237,3 +237,17 @@ test("workspace: the harness's own folder is never read or listed by the file to
   assert.equal(await ws.readText("a.txt"), "ok");
   assert.deepEqual(ws.list().files.map((f) => f.path), ["a.txt"]);
 });
+
+test("workspace: a harness folder deeper down (a nested workspace's facts) is refused too", async () => {
+  const root = freshRoot();
+  const project = freshRoot();
+  fs.mkdirSync(path.join(root, "inner", HARNESS_DIR), { recursive: true });
+  fs.writeFileSync(path.join(root, "inner", HARNESS_DIR, "facts.jsonl"), "{}\n");
+  fs.writeFileSync(path.join(root, "inner", "b.txt"), "ok");
+  const ws = openWorkspace(root, project, []);
+  for (const rel of [`inner/${HARNESS_DIR}/facts.jsonl`, `inner\\${HARNESS_DIR}\\facts.jsonl`, `./inner/${HARNESS_DIR}/facts.jsonl`]) {
+    await assert.rejects(ws.readText(rel), /not found or not allowed/, rel);
+  }
+  if (process.platform === "win32") await assert.rejects(ws.readText(`inner/${HARNESS_DIR.toUpperCase()}/facts.jsonl`), /not found or not allowed/);
+  assert.equal(await ws.readText("inner/b.txt"), "ok"); // the rest of the folder reads as before
+});

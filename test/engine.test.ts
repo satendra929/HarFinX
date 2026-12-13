@@ -8,6 +8,7 @@ import { openWorkspace, type Workspace } from "../src/workspace.ts";
 import { createDocStore } from "../src/documents/store.ts";
 import { PdfError, type ParsedPdf } from "../src/documents/pdf.ts";
 import { createEngine, type Engine } from "../src/engine.ts";
+import { ENVELOPE } from "../src/audit.ts";
 import { DEFAULT_FEATURES } from "../src/config.ts";
 import { reasoningProfile } from "../src/reasoning.ts";
 import { parseContextConfig } from "../src/contextSettings.ts";
@@ -70,6 +71,8 @@ interface RigOptions {
   /** Token limits (default 0: off, like the product). */
   tokenLimitQuestion?: number;
   tokenLimitSession?: number;
+  /** Called after each audit record is kept (the lifecycle tests close the engine at a chosen record). */
+  onAudit?: (type: string) => void;
 }
 
 function rig(opts: RigOptions = {}): Rig {
@@ -90,7 +93,9 @@ function rig(opts: RigOptions = {}): Rig {
     audit: {
       write(type, data) {
         if (opts.failAuditAfter !== undefined && audit.length >= opts.failAuditAfter) throw new Error("disk full");
+        for (const k of ENVELOPE) if (data && k in data) throw new Error(`audit data may not use the reserved key "${k}"`); // as the real log does (src/audit.ts)
         audit.push({ type, data: (data ?? {}) as Record<string, any> });
+        opts.onAudit?.(type);
       },
     },
     filesEnabled: opts.filesEnabled ?? true,
@@ -1331,6 +1336,8 @@ test("token usage: every reply is counted per question and per session, recorded
   r.engine.usageCommand();
   assert.match(r.text(), /Session: 2 questions, 3 model calls/);
   assert.match(r.text(), /Limits: none/);
+  assert.equal(r.engine.auditError(), undefined); // /usage once stopped the chat: its record used the reserved key `session`
+  assert.equal(find(r, "usage_command")[0].data.sessionUsage.questions, 2);
 });
 
 test("a question token limit: tools are refused with the token message, the model answers once, and the limit is reported", async () => {
@@ -1393,4 +1400,121 @@ test("a session token limit: the question that uses it up is answered; the next 
   assert.match(r.err.join("\n"), /this question was not sent/);
   r.engine.newConversation(); // /new clears the conversation, not the session's tokens
   assert.equal(await r.engine.ask("After /new?"), false);
+});
+
+// ---- Lifecycle: one call at a time, close() (src/engine.ts `exclusive`, `close`) ----
+
+/** A promise and the function that settles it: a scripted reply waits on it, so a test can act while the question runs. */
+function gate(): { wait: Promise<void>; open: () => void } {
+  let open!: () => void;
+  const wait = new Promise<void>((resolve) => (open = resolve));
+  return { wait, open };
+}
+const code = (err: unknown) => (err as { code?: string }).code;
+
+test("lifecycle: a second call while a question runs is refused and changes nothing; read-only commands still work", async () => {
+  const r = rig({ chat: true });
+  const g = gate();
+  r.faux.setResponses([async () => (await g.wait, fauxAssistantMessage("Fine."))]);
+  const first = r.engine.ask("Hello.");
+  assert.equal(r.engine.busy, true);
+  await assert.rejects(r.engine.ask("Again?"), (e) => code(e) === "busy");
+  await assert.rejects(r.engine.filesCommand(), (e) => code(e) === "busy");
+  assert.throws(() => r.engine.newConversation(), (e) => code(e) === "busy");
+  assert.throws(() => r.engine.contextCommand("strict"), (e) => code(e) === "busy");
+  r.engine.usageCommand(); // read-only: allowed
+  r.engine.contextCommand(""); // the listing: allowed
+  g.open();
+  assert.equal(await first, true);
+  assert.equal(r.engine.busy, false);
+  assert.equal(find(r, "run_start").length, 1);
+  assert.equal(find(r, "session_reset").length, 0);
+});
+
+test("lifecycle: close between replies (before the figure repair) runs no further model call; run_end then session_end", async () => {
+  let closing: Promise<void> | undefined;
+  const r = rig({ onAudit: (type) => void (type === "gate_decision" && (closing ??= r.engine.close())) });
+  r.faux.setResponses([fauxAssistantMessage("Net sales were 99,999 in 2022."), fauxAssistantMessage("Should not be asked.")]);
+  await r.engine.ask("What were net sales in 2022?");
+  await closing;
+  assert.equal(r.faux.getPendingResponseCount(), 1); // the repair reply was never asked for
+  assert.equal(find(r, "gate_repair").length, 0);
+  assert.equal(find(r, "run_end")[0].data.outcome, "aborted");
+  const t = types(r);
+  assert.equal(t.filter((x) => x === "session_end").length, 1);
+  assert.equal(t[t.length - 1], "session_end");
+  assert.ok(t.indexOf("run_end") < t.indexOf("session_end"));
+  assert.doesNotMatch(r.text(), /99,999/); // nothing uncited is shown on the way out
+});
+
+test("lifecycle: close while the model is answering stops it and waits for the question", async () => {
+  const r = rig();
+  const g = gate();
+  r.faux.setResponses([async () => (await g.wait, fauxAssistantMessage("Late."))]);
+  const asked = r.engine.ask("Hello.");
+  const closed = r.engine.close();
+  await assert.rejects(r.engine.ask("Another?"), (e) => code(e) === "closed"); // refused at once, before the stop finishes
+  g.open();
+  await Promise.all([asked, closed]);
+  const t = types(r);
+  assert.equal(t[t.length - 1], "session_end");
+  assert.ok(t.indexOf("run_end") < t.indexOf("session_end"));
+  assert.equal(find(r, "run_end")[0].data.outcome, "aborted");
+  assert.doesNotMatch(r.text(), /Late\./); // the reply that came after the stop is not shown
+  assert.equal(r.engine.busy, false);
+});
+
+test("lifecycle: close between replies (before the read check's message) sends no message and asks for no reply", async () => {
+  let replies = 0;
+  let closing: Promise<void> | undefined;
+  // The third reply is the answer; the read check would send its message right after it.
+  const r = rig({ pages: TOPIC_PAGES, readMinPages: 3, onAudit: (type) => void (type === "reply_disposition" && ++replies === 3 && (closing ??= r.engine.close())) });
+  r.faux.setResponses([fauxAssistantMessage([search], { stopReason: "toolUse" }), fauxAssistantMessage([readN(1)], { stopReason: "toolUse" }), fauxAssistantMessage(LONG_ONE), fauxAssistantMessage("Should not be asked.")]);
+  await r.engine.ask("Why did net sales change?");
+  await closing;
+  assert.equal(find(r, "read_nudge").length, 0);
+  assert.equal(r.faux.getPendingResponseCount(), 1);
+  assert.equal(find(r, "run_end")[0].data.outcome, "aborted");
+  assert.equal(types(r).at(-1), "session_end");
+});
+
+test("lifecycle: after close every call is refused, nothing more is recorded, and close is idempotent", async () => {
+  const r = rig();
+  await Promise.all([r.engine.close(), r.engine.close()]);
+  await r.engine.close();
+  await assert.rejects(r.engine.ask("Hello?"), (e) => code(e) === "closed");
+  assert.throws(() => r.engine.newConversation(), (e) => code(e) === "closed");
+  assert.throws(() => r.engine.useModel(r.faux.getModel(), "x", reasoningProfile("ollama", undefined, "x")), (e) => code(e) === "closed");
+  r.engine.record("late");
+  const t = types(r);
+  assert.deepEqual(t.filter((x) => x === "session_end"), ["session_end"]);
+  assert.equal(t[t.length - 1], "session_end");
+});
+
+test("lifecycle: close during /files waits for it, so files_command is written before session_end", async () => {
+  const g = gate();
+  const docs = createDocStore(ws, async (): Promise<ParsedPdf> => (await g.wait, { pages: [PAGE] }));
+  const r = rig({ docs });
+  const files = r.engine.filesCommand();
+  assert.equal(r.engine.busy, true);
+  const closed = r.engine.close();
+  g.open();
+  await Promise.all([files, closed]);
+  const t = types(r);
+  assert.ok(t.includes("files_command"));
+  assert.ok(t.indexOf("files_command") < t.indexOf("session_end"));
+});
+
+test("lifecycle: useModel with a stream function sends the next request to the new client", async () => {
+  const r = rig();
+  const other = fauxProvider({ models: [{ id: "other" }] });
+  const models = createModels({ identity: { attribution: null } });
+  models.setProvider(other.provider);
+  r.faux.setResponses([fauxAssistantMessage("From the first model.")]);
+  other.setResponses([fauxAssistantMessage("From the second model.")]);
+  r.engine.useModel(other.getModel(), "other", reasoningProfile("ollama", undefined, "other"), (m, c, o) => models.streamSimple(m, c, o));
+  assert.equal(r.engine.modelId(), "other");
+  await r.engine.ask("Who answers?");
+  assert.match(r.text(), /From the second model\./);
+  assert.equal(r.faux.getPendingResponseCount(), 1);
 });

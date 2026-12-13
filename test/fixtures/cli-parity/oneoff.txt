@@ -1,0 +1,13 @@
+exit code: 0
+--- stdout ---
+[2m→ read notes.txt[0m
+[2mwriting…[0m
+Revenue in 2023 was $1,234 million[2m[1][0m.
+
+[2m  [1]  notes.txt[0m
+[2m    Revenue in 2023 was [$1,234 million], up from $1,100 million in 2022.[0m
+[2mFigures are matched by value on the page: check the row and column.[0m
+[2mtokens 2.5k in · 40 out | context 8% (1.3k of 16.4k)[0m
+
+--- stderr ---
+
