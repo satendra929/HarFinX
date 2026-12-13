@@ -19,6 +19,7 @@ import { createPageScorer } from "./pageScorer.ts";
 import { discoverSkills, type SkillCatalog } from "./skills/catalog.ts";
 import { FactStore, type FactsMode } from "./facts/store.ts";
 import type { DocStore } from "./documents/store.ts";
+import type { EventSink } from "./events.ts";
 
 /** A model and the function the agent streams its replies through. */
 export interface ModelClient {
@@ -49,6 +50,8 @@ export interface SessionOptions {
   modelFor?: (cfg: Config) => ModelClient;
   /** The PDF store; tests pass one with a fake parser. */
   docs?: DocStore;
+  /** Told what happens while a question runs (src/events.ts). The terminal output is the same with or without it. */
+  onEvent?: EventSink;
 }
 
 /** Plain facts about a session, fixed when it opens (the CLI builds its banner sentences from them). */
@@ -149,6 +152,7 @@ export function createSession(o: SessionOptions): Session {
       ...(pageRerank ? { pageRerank } : {}),
       ...(factStore ? { facts: { mode: cfg.facts as FactsMode, store: factStore } } : {}),
       ...(o.docs ? { docs: o.docs } : {}),
+      ...(o.onEvent ? { onEvent: o.onEvent } : {}),
       context: cfg.context,
       chat: o.chat,
       links: o.links ?? false,

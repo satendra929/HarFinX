@@ -11,6 +11,7 @@ import { createEngine, type Engine } from "../src/engine.ts";
 import { ENVELOPE } from "../src/audit.ts";
 import { DEFAULT_FEATURES } from "../src/config.ts";
 import { reasoningProfile } from "../src/reasoning.ts";
+import type { EventSink, HarnessEvent } from "../src/events.ts";
 import { parseContextConfig } from "../src/contextSettings.ts";
 import { extractNumbers, normalise } from "../src/provenance.ts";
 import * as D from "./fixtures/docKinds.ts";
@@ -73,6 +74,8 @@ interface RigOptions {
   tokenLimitSession?: number;
   /** Called after each audit record is kept (the lifecycle tests close the engine at a chosen record). */
   onAudit?: (type: string) => void;
+  /** Told what happens while a question runs (src/events.ts). */
+  onEvent?: EventSink;
 }
 
 function rig(opts: RigOptions = {}): Rig {
@@ -118,6 +121,7 @@ function rig(opts: RigOptions = {}): Rig {
     chat: opts.chat ?? false,
     links: false,
     ...(opts.serverContext ? { serverContext: opts.serverContext } : {}),
+    ...(opts.onEvent ? { onEvent: opts.onEvent } : {}),
   });
   return { engine, faux, audit, out, err, text: () => out.join("") };
 }
@@ -1517,4 +1521,175 @@ test("lifecycle: useModel with a stream function sends the next request to the n
   await r.engine.ask("Who answers?");
   assert.match(r.text(), /From the second model\./);
   assert.equal(r.faux.getPendingResponseCount(), 1);
+});
+
+// ---- Events for a host (src/events.ts): what a UI is told while a question runs.
+
+const collect = () => {
+  const events: HarnessEvent[] = [];
+  return { events, onEvent: (e: HarnessEvent) => void events.push(e) };
+};
+const evTypes = (events: HarnessEvent[]) => events.map((e) => e.type);
+const readCalcAnswer = () => [
+  fauxAssistantMessage([read], { stopReason: "toolUse" }),
+  fauxAssistantMessage([fauxToolCall("calculate", { inputs: { a: "32,765", b: "31,009" }, expr: "(a - b) / b", dp: 1, pct: true }, { id: "t2" })], { stopReason: "toolUse" }),
+  fauxAssistantMessage("Net sales were 32,765 in 2022, up 5.7%."),
+];
+
+test("events: a question is reported in order, as the terminal shows it, without colour codes", async () => {
+  const c = collect();
+  const r = rig({ onEvent: c.onEvent });
+  r.faux.setResponses(readCalcAnswer());
+  assert.equal(await r.engine.ask("What were net sales in 2022, and the change from 2021?"), true);
+  const ev = c.events;
+  assert.deepEqual(ev.map((e) => e.seq), ev.map((_, i) => i + 1)); // one engine, rising by one
+  assert.ok(ev.every((e) => e.v === 1 && e.question === 1 && !Number.isNaN(Date.parse(e.ts))));
+  assert.equal(evTypes(ev)[0], "progress");
+  assert.equal(ev.at(-1)?.type, "question_end");
+  assert.deepEqual(ev.at(-1), { ...ev.at(-1)!, outcome: "ok" });
+  const iAnswer = evTypes(ev).indexOf("answer");
+  const iRefs = evTypes(ev).indexOf("references");
+  assert.ok(iAnswer > 0 && iRefs > iAnswer && iRefs < ev.length - 1, evTypes(ev).join(","));
+  assert.equal(evTypes(ev).filter((t) => t === "answer").length, 1);
+  const answer = ev[iAnswer] as Extract<HarnessEvent, { type: "answer" }>;
+  assert.equal(answer.kind, "answer");
+  assert.equal(answer.withheld, false);
+  assert.match(answer.text, /^Net sales were 32,765\[1\] in 2022, up 5\.7%\[2\]\.$/); // the marks are plain text in the answer
+  const refs = ev[iRefs] as Extract<HarnessEvent, { type: "references" }>;
+  assert.match(refs.lines.join("\n"), /\[1\] .*a\.pdf/);
+  assert.match(refs.lines.join("\n"), /\[2\]  5\.7% = \(32,765 - 31,009\) \/ 31,009/);
+  assert.ok(ev.some((e) => e.type === "progress" && /read page 1 of a\.pdf/.test(e.text)));
+  assert.ok(ev.some((e) => e.type === "note" && /tokens|context/i.test(e.text))); // the line under the answer
+  const usage = ev.find((e) => e.type === "usage") as Extract<HarnessEvent, { type: "usage" }>; // the same numbers, structured
+  assert.equal(usage.model, "fake");
+  assert.ok(usage.questionTokens.calls >= 3 && usage.questionTokens.input > 0 && usage.questionTokens.output > 0, JSON.stringify(usage.questionTokens));
+  assert.equal(usage.question, 1); // the event's own question number is not overwritten by the tallies
+  assert.equal(usage.sessionTokens, null); // a one-off question: the session is the question
+  assert.deepEqual(usage.limits, { question: 0, session: 0 });
+  assert.ok(evTypes(ev).indexOf("usage") > iAnswer && evTypes(ev).indexOf("usage") < ev.length - 1);
+  for (const e of ev) assert.doesNotMatch(JSON.stringify(e), /\\u001b/); // no escape code in any event
+});
+
+test("events: the terminal output and the audit trail are the same with no listener, a listener, and one that throws or rejects", async () => {
+  const run = async (onEvent?: EventSink) => {
+    const r = rig(onEvent ? { onEvent } : {});
+    r.faux.setResponses(readCalcAnswer());
+    await r.engine.ask("What were net sales in 2022, and the change from 2021?");
+    await new Promise((res) => setImmediate(res)); // a rejected promise is noticed after the question
+    return { out: r.out.join(""), err: r.err.join("\n"), types: types(r).filter((t) => t !== "event_listener_error"), listenerErrors: find(r, "event_listener_error") };
+  };
+  const plain = await run();
+  const listening = await run(collect().onEvent);
+  const throwing = await run(() => {
+    throw new Error("listener bug with a secret");
+  });
+  const rejecting = await run(() => Promise.reject(new Error("async listener bug")) as unknown as void);
+  for (const other of [listening, throwing, rejecting]) {
+    assert.equal(other.out, plain.out);
+    assert.equal(other.err, plain.err);
+    assert.deepEqual(other.types, plain.types);
+  }
+  assert.equal(plain.listenerErrors.length, 0);
+  assert.equal(listening.listenerErrors.length, 0);
+  for (const failing of [throwing, rejecting]) {
+    assert.equal(failing.listenerErrors.length, 1); // reported once, as the error class only
+    assert.deepEqual(failing.listenerErrors[0].data, { error: "Error" });
+  }
+});
+
+test("events: a draft with an uncited figure is in no event; a withheld answer says so", async () => {
+  const c = collect();
+  const r = rig({ onEvent: c.onEvent });
+  r.faux.setResponses([
+    fauxAssistantMessage([read], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Net sales rose 5.6% in 2022."), // the model's own arithmetic: held, repaired
+    calcCall({ a: "32,765", b: "31,009" }, "(a - b) / b", { dp: 1, pct: true }, "t3"),
+    fauxAssistantMessage("Net sales rose 5.7% in 2022."),
+  ]);
+  await r.engine.ask("What was the change in net sales in 2022?");
+  assert.doesNotMatch(JSON.stringify(c.events), /5\.6%/);
+  const answers = c.events.filter((e) => e.type === "answer");
+  assert.equal(answers.length, 1);
+  assert.match((answers[0] as { text: string }).text, /5\.7%/);
+
+  const w = collect();
+  const r2 = rig({ onEvent: w.onEvent });
+  r2.faux.setResponses([fauxAssistantMessage([read], { stopReason: "toolUse" }), fauxAssistantMessage("Net sales were 99,999."), fauxAssistantMessage("Net sales were 99,999.")]);
+  await r2.engine.ask("What were net sales in 2022?");
+  assert.doesNotMatch(JSON.stringify(w.events), /99,999/);
+  const withheld = w.events.find((e) => e.type === "answer") as Extract<HarnessEvent, { type: "answer" }>;
+  assert.deepEqual([withheld.kind, withheld.text, withheld.withheld], ["answer", "", true]);
+});
+
+test("events: the answer is sent after its audit record; a failed audit write ends the question in error with no answer", async () => {
+  const c = collect();
+  const r = rig({ onEvent: c.onEvent, onAudit: (type) => void (type === "answer_shown" && assert.ok(!c.events.some((e) => e.type === "answer"), "answer event came before the audit record")) });
+  r.faux.setResponses([fauxAssistantMessage("Hello.")]);
+  await r.engine.ask("hi");
+  assert.equal(evTypes(c.events).filter((t) => t === "answer").length, 1);
+
+  const f = collect();
+  const dead = rig({ onEvent: f.onEvent, failAuditAfter: 3 });
+  dead.faux.setResponses([fauxAssistantMessage("fine")]);
+  assert.equal(await dead.engine.ask("hi"), false);
+  assert.ok(!evTypes(f.events).includes("answer")); // the audit stopped before answer_shown: nothing unlogged reaches a host
+  const end = f.events.at(-1) as Extract<HarnessEvent, { type: "question_end" }>;
+  assert.equal(end.type, "question_end");
+  assert.equal(end.outcome, "error");
+  assert.match(end.message ?? "", /^Audit log write failed \(disk full\)/);
+});
+
+test("events: a question that ends badly says how, with the text the terminal prints; cut-off text is a partial answer", async () => {
+  const c = collect();
+  const r = rig({ onEvent: c.onEvent });
+  r.faux.setResponses([fauxAssistantMessage([fauxText("half an answ"), read], { stopReason: "error", errorMessage: "boom" })]);
+  assert.equal(await r.engine.ask("hi"), false);
+  const partial = c.events.find((e) => e.type === "answer") as Extract<HarnessEvent, { type: "answer" }>;
+  assert.deepEqual([partial.kind, partial.text], ["partial", "half an answ"]);
+  assert.ok(c.events.some((e) => e.type === "note" && e.text === "[the answer is incomplete]"));
+  const end = c.events.at(-1) as Extract<HarnessEvent, { type: "question_end" }>;
+  assert.equal(end.outcome, "error");
+  assert.match(end.message ?? "", /^Error: /);
+  assert.equal(r.err.join("\n").trim(), end.message); // the same words as stderr
+
+  const g = collect();
+  const looped = rig({ onEvent: g.onEvent });
+  looped.faux.setResponses(Array.from({ length: 40 }, (_, i) => fauxAssistantMessage([fauxToolCall("list_files", { path: "." }, { id: `c${i}` })], { stopReason: "toolUse" })));
+  assert.equal(await looped.engine.ask("list everything forever"), false);
+  assert.equal((g.events.at(-1) as { outcome: string }).outcome, "guard_tripped");
+  assert.ok(g.events.some((e) => e.type === "progress" && e.warn && e.text.startsWith("[guard]")));
+});
+
+test("events: question numbers rise with each question, and the sequence runs on across questions", async () => {
+  const c = collect();
+  const r = rig({ onEvent: c.onEvent });
+  r.faux.setResponses([fauxAssistantMessage("One."), fauxAssistantMessage("Two.")]);
+  await r.engine.ask("first");
+  await r.engine.ask("second");
+  const ends = c.events.filter((e) => e.type === "question_end");
+  assert.deepEqual(ends.map((e) => e.question), [1, 2]);
+  assert.deepEqual(c.events.map((e) => e.seq), c.events.map((_, i) => i + 1));
+});
+
+test("events: a stopped question ends as aborted, and its late text is in no event", async () => {
+  const c = collect();
+  const r = rig({ onEvent: c.onEvent });
+  r.faux.setResponses([(() => { r.engine.stop(); return fauxAssistantMessage("Late text."); }) as never]);
+  await r.engine.ask("hi");
+  const end = c.events.at(-1) as Extract<HarnessEvent, { type: "question_end" }>;
+  assert.equal(end.outcome, "aborted");
+  assert.doesNotMatch(JSON.stringify(c.events), /Late text/);
+});
+
+test("events: in a chat the usage event also carries the session's tokens and the context window", async () => {
+  const c = collect();
+  const r = rig({ chat: true, onEvent: c.onEvent });
+  r.faux.setResponses([fauxAssistantMessage("One."), fauxAssistantMessage("Two.")]);
+  await r.engine.ask("first");
+  await r.engine.ask("second");
+  const usages = c.events.filter((e) => e.type === "usage") as Extract<HarnessEvent, { type: "usage" }>[];
+  assert.equal(usages.length, 2);
+  assert.deepEqual(usages.map((u) => u.question), [1, 2]);
+  assert.equal(usages[1].sessionTokens?.calls, usages[0].questionTokens.calls + usages[1].questionTokens.calls); // the session adds the questions up
+  assert.ok((usages[1].context?.window ?? 0) > 0 && (usages[1].context?.used ?? 0) > 0);
 });

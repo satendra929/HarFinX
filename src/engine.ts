@@ -27,6 +27,7 @@ import type { ReasoningProfile } from "./reasoning.ts";
 import { REPLY_CHARS_PER_CAP_TOKEN, guardRunaway } from "./runaway.ts";
 import { friendlyError } from "./errors.ts";
 import { createPrinter } from "./printer.ts";
+import { createEmitter, plainText, tokenCounts, type EventSink } from "./events.ts";
 import { answerTextSince, summarizeCheck } from "./check.ts";
 import { firstDraftWins, gateText, LEFT_OUT_LINE, redactUncited, repairMessage, untracedWarning, WITHHELD_LINE, type DraftOutcome } from "./gate.ts";
 import { answerShape } from "./shape.ts";
@@ -178,6 +179,8 @@ export interface EngineOptions {
   skills?: SkillCatalog;
   /** The saved facts of the workspace (src/facts/store.ts; FACTS=ask or auto). Undefined (FACTS=off): no tool, no prompt change, nothing read or written. */
   facts?: { mode: FactsMode; store: FactStore };
+  /** Told what happens while a question runs (src/events.ts). Undefined: nothing is reported and nothing else changes. */
+  onEvent?: EventSink;
   /** Extra fields for the session_start record (harness version, node, provider, workspace, ...). */
   sessionStart?: Record<string, unknown>;
 }
@@ -292,6 +295,10 @@ export function createEngine(opts: EngineOptions): Engine {
   // Everything printed goes through one printer: lines start on a fresh line even when answer text is still streaming
   // (the text cut off by a line is shown as it is), and a note gets one blank line above it.
   const out = createPrinter(io, () => lines.flush(false));
+  // Events for a host (src/events.ts): reported beside what is printed, never instead of it.
+  let questionNo = 0;
+  let endInfo: { outcome: "ok" | "error" | "aborted" | "guard_tripped" | "runaway"; message?: string } | undefined; // how the question in progress ended, for question_end
+  const emit = createEmitter(opts.onEvent, () => questionNo, (err) => record("event_listener_error", { error: err instanceof Error ? err.name : typeof err }));
 
   // Token usage (src/usage.ts): one tally for the session (this engine) and one for the question in progress, fed at the end of
   // every reply and after every page-scoring call. `/new` clears the conversation, not the session tally.
@@ -315,7 +322,10 @@ export function createEngine(opts: EngineOptions): Engine {
 
   const guard = createGuard({
     ...DEFAULT_LIMITS,
-    log: (line) => out.line(guardLine(line)),
+    log: (line) => {
+      out.line(guardLine(line));
+      emit(() => ({ type: "progress", text: `[guard] ${plainText(line)}`, warn: true }));
+    },
     onEvent: (ev) => record("guard", ev),
     budgetExempt: ["calculate"], // small, pure output; must keep working after several file chunks
     callKey, // a call that repeats an earlier one of the question is not run
@@ -357,23 +367,32 @@ export function createEngine(opts: EngineOptions): Engine {
       return { text: "", removed: 0 }; // never show text the gate could not look at
     }
   }
-  function emitModelText(text: string, kind: EmitKind): void {
+  // Returns the text as printed, without colour codes (an answer's event is sent by its caller, after the audit record).
+  function emitModelText(text: string, kind: EmitKind): string {
     const s = kind === "answer" ? { text, removed: 0 } : scrub(text); // an answer was gated before this call
     if (kind === "reasoning") {
+      let raw = "";
       if (s.text.trim()) {
-        out.line(cleanForTerminal(s.text)); // raw reasoning, a last resort: no marks
+        raw = cleanForTerminal(s.text);
+        out.line(raw); // raw reasoning, a last resort: no marks
         printedAny = true;
       }
       if (s.removed) out.note(dim(LEFT_OUT_LINE));
-      return;
+      if (raw) emit(() => ({ type: "answer", kind: "reasoning", text: raw, withheld: false, redacted: s.removed }));
+      return raw;
     }
-    if (s.text) out.text(lines.push(s.text));
-    out.text(lines.flush(kind === "answer")); // the waiting tail: marked when the answer ended, plain when it was cut off
+    const marked = s.text ? lines.push(s.text) : "";
+    out.text(marked);
+    const tail = lines.flush(kind === "answer"); // the waiting tail: marked when the answer ended, plain when it was cut off
+    out.text(tail);
     if (s.text.trim()) {
       printedText = true;
       printedAny = true;
     }
     if (s.removed) out.note(dim(LEFT_OUT_LINE));
+    const shown = plainText(marked + tail).trimEnd();
+    if (kind === "partial" && shown) emit(() => ({ type: "answer", kind: "partial", text: shown, withheld: false, redacted: s.removed }));
+    return shown;
   }
   // What the model was shown goes to the ledger. A failure here must not fail the tool call that showed it: it is
   // written to the audit log and the figures of that text simply stay uncited (the gate then treats them as such).
@@ -595,23 +614,33 @@ export function createEngine(opts: EngineOptions): Engine {
     }
 
     if (e.type === "tool_execution_start") {
-      if (!guard.tripped) out.line(dim(toolLine(e.toolName, e.args, guard.calls, DEFAULT_LIMITS.maxCallsPerRun)));
+      if (!guard.tripped) {
+        const l = toolLine(e.toolName, e.args, guard.calls, DEFAULT_LIMITS.maxCallsPerRun);
+        out.line(dim(l));
+        emit(() => ({ type: "progress", text: plainText(l) }));
+      }
       return;
     }
     if (e.type === "tool_execution_end") {
       // After a search: the pages it returned, so a wrong pick is visible.
       const line = e.isError ? undefined : e.toolName === "search" ? searchResultLine(e.result?.details) : e.toolName === "outline" ? outlineResultLine(e.result?.details) : undefined;
-      if (line) out.line(dim(line));
+      if (line) {
+        out.line(dim(line));
+        emit(() => ({ type: "progress", text: plainText(line) }));
+      }
       return;
     }
     if (e.type !== "message_update") return;
     const ev = e.assistantMessageEvent;
-    if (ev.type === "thinking_start") out.line(dim("thinking…"));
-    else if (ev.type === "text_delta") {
+    if (ev.type === "thinking_start") {
+      out.line(dim("thinking…"));
+      emit(() => ({ type: "progress", text: "thinking…" }));
+    } else if (ev.type === "text_delta") {
       // The text waits for the end of the reply; a short status line says something is being written (once per reply).
       if (!writingShown && ev.delta.trim()) {
         writingShown = true;
         out.line(dim("writing…"));
+        emit(() => ({ type: "progress", text: "writing…" }));
       }
       hold.push(ev.delta);
     }
@@ -631,6 +660,7 @@ export function createEngine(opts: EngineOptions): Engine {
       if (repairing) return; // the second try is quiet: the first answer stands (settleAnswer)
       if (looped) emitModelText(looped, "partial"); // the text that looped is shown before the stop line
       out.note(dim(`[stopped] ${reason}`));
+      emit(() => ({ type: "progress", text: `[stopped] ${plainText(reason)}`, warn: true }));
     },
     () => (model.maxTokens > 0 ? model.maxTokens * REPLY_CHARS_PER_CAP_TOKEN : Infinity), // the current model's cap: /model changes it
   );
@@ -777,20 +807,35 @@ export function createEngine(opts: EngineOptions): Engine {
       if (withheld) text = "";
       record("gate_redacted", { kind: "answer", removed, withheld, figures: failing.length, draft: draftShown });
     } else if (failing.length) warnFailing = failing;
+    let shown = "";
     if (withheld) {
       out.note(dim(WITHHELD_LINE));
       printedAny = true;
     } else {
       if (removed && firstRemoved) out.note(dim(LEFT_OUT_LINE)); // the first sentence is gone: the line says so above what is left
-      emitModelText(text, "answer");
+      shown = emitModelText(text, "answer");
       if (removed && !firstRemoved) out.note(dim(LEFT_OUT_LINE));
     }
     record("answer_shown", { text, repaired: draftShown === "repaired", draft: draftShown, readNudged, redacted: removed, withheld });
+    if (!auditError) emit(() => ({ type: "answer", kind: "answer", text: shown, withheld, redacted: removed })); // after the record: a host never holds an answer the log does not
   }
 
   // Sends one prompt, streams the reply, reports errors (prompt() does not throw on model errors). One at a time (exclusive).
-  const ask = (text: string): Promise<boolean> => exclusive(() => askOnce(text));
+  const ask = (text: string): Promise<boolean> =>
+    exclusive(async () => {
+      endInfo = undefined;
+      try {
+        return await askOnce(text);
+      } catch (err) {
+        endInfo ??= { outcome: "error" };
+        throw err;
+      } finally {
+        const end = endInfo ?? { outcome: "error" as const };
+        emit(() => ({ type: "question_end", ...end }));
+      }
+    });
   async function askOnce(text: string): Promise<boolean> {
+    questionNo++;
     guard.startRun();
     view.beginQuestion();
     refs.reset();
@@ -820,7 +865,9 @@ export function createEngine(opts: EngineOptions): Engine {
     if (limitReached(question, session, 0, { question: 0, session: limits.session })) {
       tokenStop = "session";
       record("run_end", { outcome: "guard_tripped", reason: limitReason("session", limits), tokenLimit: "session", usage: question, sessionUsage: session });
-      io.error("\n" + tokenLimitMessage("session", limits.session, true));
+      const refused = tokenLimitMessage("session", limits.session, true);
+      endInfo = { outcome: "guard_tripped", message: plainText(refused).trim() };
+      io.error("\n" + refused);
       return false;
     }
     session.questions++;
@@ -882,6 +929,11 @@ export function createEngine(opts: EngineOptions): Engine {
       else out.note(line);
       footerOpen = true;
     };
+    // A line under the answer that is not a reference: printed as always, and reported as a note.
+    const footNote = (text: string, warn = false): void => {
+      foot(warn ? warnLine(text) : dim(text));
+      emit(() => ({ type: "note", text: plainText(text), ...(warn ? { warn: true as const } : {}) }));
+    };
 
     // Once per model: ask the model server which window it really loaded. If it differs from the assumed one, warn
     // and use the server's figure from here on (src/ollamaContext.ts). A failure here never affects the answer.
@@ -909,7 +961,7 @@ export function createEngine(opts: EngineOptions): Engine {
     // After an answer that ended normally: the warning line of FIGURE_FALLBACK=warn, the references, and two counts for the log.
     // Each in its own try: none of them changes the answer, and a failure in one never hides another.
     if (!userAborted && !closing && !tripped && !auditError && !stuck && !failed) {
-      if (warnFailing.length) foot(warnLine(untracedWarning(warnFailing))); // FIGURE_FALLBACK=warn: the answer was shown with its uncited figures
+      if (warnFailing.length) footNote(untracedWarning(warnFailing), true); // FIGURE_FALLBACK=warn: the answer was shown with its uncited figures
       // The provenance count (src/check.ts): log only. It keeps its input (all assistant text of the question) so runs stay
       // comparable; what is shown was decided by the gate (`gate_decision`, `answer_shown`).
       try {
@@ -926,11 +978,12 @@ export function createEngine(opts: EngineOptions): Engine {
         if (list.lines.length) {
           record("sources", { marked: refs.order.length, entries: sourcesForAudit(list.sources), calculations: list.calcEntries.map((c) => ({ ref: c.ref, step: c.step.name, inputsFrom: c.inputsFrom })), notListed: list.sources.many.length, moreEntries: list.sources.moreEntries });
           for (const l of list.lines) foot(dim(l));
+          emit(() => ({ type: "references", lines: list.lines.map(plainText) }));
         }
         if (refs.decisions.length) record("citations", { figures: citationsForAudit(refs.decisions) });
       } catch (err) {
         record("sources_error", { error: err instanceof Error ? err.message : String(err) });
-        foot(dim("[sources] could not be built for this answer"));
+        footNote("[sources] could not be built for this answer");
       }
       // Period and units (src/periodUnits.ts): logged only, never shown, until a person has read the flags and found most of them real.
       try {
@@ -943,33 +996,41 @@ export function createEngine(opts: EngineOptions): Engine {
       if (factsSession) {
         try {
           const line = await factsSession.collect(refs.decisions);
-          if (line) foot(dim(cleanForTerminal(line)));
+          if (line) footNote(cleanForTerminal(line));
         } catch (err) {
           record("facts_error", { stage: "collect", error: err instanceof Error ? err.message : String(err) });
-          foot(dim("[facts] the facts of this answer could not be saved"));
+          footNote("[facts] the facts of this answer could not be saved");
         }
       }
     } else if (!auditError && printedText) {
       // The answer was cut short (Ctrl+C, a limit, a loop or an error): some text was shown, so say that it was not checked.
-      foot(dim("[the answer is incomplete]"));
+      footNote("[the answer is incomplete]");
     }
 
     // The last lines of an answer: a note when the file-reading budget ran out, and how full the conversation is.
     // Own try: these never change the answer or the exit code.
     if (!userAborted && !auditError) {
       try {
-        if (tokenStop && !tripped) foot(warnLine(tokenLimitMessage(tokenStop, limits[tokenStop]))); // in run_end below
+        if (tokenStop && !tripped) footNote(tokenLimitMessage(tokenStop, limits[tokenStop]), true); // in run_end below
         else if (guard.blocked && !tripped) {
           record("budget_note", { reason: guard.blocked });
-          foot(warnLine(budgetNote(guard.blocked)));
+          footNote(budgetNote(guard.blocked), true);
         }
         const trimmed = view.trimmed();
-        if (trimmed && contextNow().knobs.trimLine) foot(dim(trimLine(trimmed)));
+        if (trimmed && contextNow().knobs.trimLine) footNote(trimLine(trimmed));
         // The question's tokens, the session's (chat only: in a one-off run they are the same) and how full the context is.
         const meter = contextMeter(lastUsage(), agent.state.model.contextWindow, opts.chat);
         if (question.calls > 0) {
           const line = footerLine(question, opts.chat ? session : undefined, meter?.text);
-          foot(meter?.high ? warnLine(line) : dim(line));
+          footNote(line, !!meter?.high);
+          emit(() => ({
+            type: "usage",
+            model: modelId,
+            questionTokens: tokenCounts(question),
+            sessionTokens: opts.chat ? tokenCounts(session) : null,
+            ...(meter ? { context: { used: meter.used, window: meter.window, percent: meter.percent, high: meter.high } } : {}),
+            limits: { question: limits.question, session: limits.session },
+          }));
         }
       } catch (err) {
         record("feedback_error", { error: err instanceof Error ? err.message : String(err) });
@@ -984,22 +1045,19 @@ export function createEngine(opts: EngineOptions): Engine {
     else if (err) outcome = "error";
     record("run_end", { outcome, ...(err ? { error: err } : {}), ...(tripped ? { reason: tripped } : {}), ...(stuck ? { reason: stuck } : {}), ...(repairFailure ? { repairFailure } : {}), ...(tokenStop ? { tokenLimit: tokenStop } : {}), usage: question, sessionUsage: session });
 
-    if (auditError) {
-      io.error(`\nAudit log write failed (${auditError}). Stopping: nothing runs without a record.`);
+    const end: NonNullable<typeof endInfo> = { outcome };
+    endInfo = end;
+    // What the terminal prints on stderr when the question did not end well; question_end carries the same text.
+    const fail = (message: string, as: typeof outcome = outcome): false => {
+      end.outcome = as;
+      end.message = plainText(message).trim();
+      io.error("\n" + message);
       return false;
-    }
-    if (tripped) {
-      io.error("\n" + (tokenStop && tripped === limitReason(tokenStop, limits) ? tokenLimitMessage(tokenStop, limits[tokenStop]) : callLimitMessage(tripped)));
-      return false;
-    }
-    if (stuck) {
-      io.error("\n" + loopMessage(stuck));
-      return false;
-    }
-    if (err) {
-      io.error(`\nError: ${friendlyError(err, provider, modelId)}`);
-      return false;
-    }
+    };
+    if (auditError) return fail(`Audit log write failed (${auditError}). Stopping: nothing runs without a record.`, "error");
+    if (tripped) return fail(tokenStop && tripped === limitReason(tokenStop, limits) ? tokenLimitMessage(tokenStop, limits[tokenStop]) : callLimitMessage(tripped));
+    if (stuck) return fail(loopMessage(stuck));
+    if (err) return fail(`Error: ${friendlyError(err, provider, modelId)}`);
     return true;
   }
 

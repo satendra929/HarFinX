@@ -9,6 +9,7 @@ import path from "node:path";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { configFrom, type Config } from "../src/config.ts";
 import { createSession, type ModelClient, type Session, type SessionOptions } from "../src/session.ts";
+import type { HarnessEvent } from "../src/events.ts";
 
 const CLOSED_PORT = "http://127.0.0.1:9/v1"; // loopback (the model counts as local) and nothing listens
 
@@ -179,4 +180,19 @@ test("the workspace is freed when opening fails after the claim, and when close 
   }
   const again = open({ config: config(base), workspaceDir: ws, modelFor: () => client });
   await again.session.close();
+});
+
+test("onEvent reaches the engine: a question's events arrive through the session", async () => {
+  const base = tempBase();
+  const ws = folder(base, "ws");
+  const { faux, client } = scripted();
+  faux.setResponses([fauxAssistantMessage("Hello.")]);
+  const events: HarnessEvent[] = [];
+  const { session } = open({ config: config(base), workspaceDir: ws, modelFor: () => client, onEvent: (e) => void events.push(e) });
+  try {
+    assert.equal(await session.engine.ask("Hi?"), true);
+  } finally {
+    await session.close();
+  }
+  assert.deepEqual(events.map((e) => e.type).filter((t) => t === "answer" || t === "question_end"), ["answer", "question_end"]);
 });
