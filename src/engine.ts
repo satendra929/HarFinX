@@ -161,7 +161,6 @@ export interface EngineOptions {
   streamFn: StreamFn;
   workspace: Workspace;
   audit: Pick<AuditLog, "write">;
-  filesEnabled: boolean;
   /** The switches that change what happens to a question (src/config.ts `Features`, documented on `Config`); any left out take the settings' defaults. */
   features?: Partial<Features>;
   context: Config["context"];
@@ -175,7 +174,7 @@ export interface EngineOptions {
   serverContext?: (modelId: string) => Promise<number | undefined>;
   /** The page scorer for `search` (PAGE_RERANK=on, src/pageScorer.ts). Undefined (default): `search` is exactly as it always was. */
   pageRerank?: PageScoring;
-  /** What was found in the skills folder at startup (src/skills/catalog.ts). Offered to the model only when file tools are on and there is a valid skill; without either, the prompt and the tools are exactly what they were before skills. */
+  /** What was found in the skills folder at startup (src/skills/catalog.ts). Offered to the model only when there is a valid skill; without one, the prompt and the tools are exactly what they were before skills. */
   skills?: SkillCatalog;
   /** The saved facts of the workspace (src/facts/store.ts; FACTS=ask or auto). Undefined (FACTS=off): no tool, no prompt change, nothing read or written. */
   facts?: { mode: FactsMode; store: FactStore };
@@ -234,10 +233,10 @@ export function createEngine(opts: EngineOptions): Engine {
   let model = opts.model;
   let modelId = opts.modelId;
   let reasoning = opts.reasoning;
-  // The switches in force: the ones given, else the settings' defaults (one set, src/config.ts). Those that need file access, or
-  // the read check, are off without it.
+  // The switches in force: the ones given, else the settings' defaults (one set, src/config.ts). The read check is off when its
+  // page count is 0.
   const given: Features = { ...DEFAULT_FEATURES, ...(Object.fromEntries(Object.entries(opts.features ?? {}).filter(([, v]) => v !== undefined)) as Partial<Features>) };
-  const f: Features = { ...given, statementTool: given.statementTool && opts.filesEnabled, fileListFirst: given.fileListFirst && opts.filesEnabled, readSearchFirst: given.readSearchFirst && given.readMinPages > 0 };
+  const f: Features = { ...given, readSearchFirst: given.readSearchFirst && given.readMinPages > 0 };
 
   let auditError: string | undefined;
   let userAborted = false;
@@ -407,40 +406,36 @@ export function createEngine(opts: EngineOptions): Engine {
   let listingSent = false; // the file list goes with the first question of a conversation only
   let lastFile: string | undefined; // the file the model last searched or read in this conversation (the read check names it)
   const visits = new PageVisits(); // pages opened and listed during the current question
-  // Skills (src/skills/): offered like file text, so only when file tools are on, and only when there is a valid skill. Otherwise nothing changes.
+  // Skills (src/skills/): offered only when there is a valid skill. Otherwise nothing changes.
   const skillCatalog = opts.skills ?? EMPTY_CATALOG;
-  const skillsOn = opts.filesEnabled && skillCatalog.skills.length > 0;
+  const skillsOn = skillCatalog.skills.length > 0;
   // Saved facts (src/facts/): `recall` is offered when the workspace already has some, decided once here like every tool.
-  const facts = opts.filesEnabled ? opts.facts : undefined;
+  const facts = opts.facts;
   const recallOn = !!facts && facts.store.size() > 0;
   const factsSession = facts ? createFactsSession({ ...facts, docs, chat: opts.chat, recallOn, record }) : undefined;
   const baseTools = [
-    ...(opts.filesEnabled
-      ? [
-          listFilesTool(workspace, docs),
-          readFileTool(workspace),
-          outlineTool(docs),
-          ...(f.statementTool ? [lineItemTool(docs, visits)] : []),
-          searchTool(
-            docs,
-            visits,
-            undefined,
-            opts.pageRerank
-              ? {
-                  scorer: opts.pageRerank,
-                  question: () => currentQuestion,
-                  onEvent: (type, data) => {
-                    record(type, data);
-                    if (data.tokens) addScoringTokens(data.tokens as ScoreTokens);
-                  },
-                  note: (line) => out.line(dim(line)),
-                }
-              : undefined,
-          ),
-          readPageTool(docs, undefined, visits),
-          ...(recallOn ? [recallTool(facts!.store, docs, visits)] : []),
-        ]
-      : []),
+    listFilesTool(workspace, docs),
+    readFileTool(workspace),
+    outlineTool(docs),
+    ...(f.statementTool ? [lineItemTool(docs, visits)] : []),
+    searchTool(
+      docs,
+      visits,
+      undefined,
+      opts.pageRerank
+        ? {
+            scorer: opts.pageRerank,
+            question: () => currentQuestion,
+            onEvent: (type, data) => {
+              record(type, data);
+              if (data.tokens) addScoringTokens(data.tokens as ScoreTokens);
+            },
+            note: (line) => out.line(dim(line)),
+          }
+        : undefined,
+    ),
+    readPageTool(docs, undefined, visits),
+    ...(recallOn ? [recallTool(facts!.store, docs, visits)] : []),
     calculateTool(ledger, f.calcShape, { display: f.calcDisplay, refuseUntraced: f.calcRefuse ? () => !guard.blocked && guard.calls < DEFAULT_LIMITS.maxCallsPerRun : false }),
   ];
   // With skills on, no other tool may hand the model text that imitates a skill's wrapper (the model may not be shown which tool a result came from).
@@ -475,7 +470,6 @@ export function createEngine(opts: EngineOptions): Engine {
     model: modelId,
     contextWindow: model.contextWindow,
     sampling: model.samplingParams ?? null, // null: the model's own defaults
-    filesEnabled: opts.filesEnabled,
     features: f, // the switches that change what happens to a question, as this engine runs them
     reasoning: { history: reasoning.history, thinkingOffSwitch: reasoning.thinkingOff ?? null },
     tools: tools.map((t) => t.name),
@@ -1113,10 +1107,6 @@ export function createEngine(opts: EngineOptions): Engine {
   // /files shows what list_files would show the model: every file with its size and, for PDFs, the filing read from the cover.
   const filesCommand = (): Promise<void> => exclusive(filesOnce); // it awaits the cover reads and then records: one at a time, like a question
   async function filesOnce(): Promise<void> {
-    if (!opts.filesEnabled) {
-      out.line(dim("File access is off for this model, so no files are listed."));
-      return;
-    }
     const { files, truncated } = workspace.list();
     const identities = await identify(files, docs);
     record("files_command", { count: files.length, identified: identities.size });
@@ -1185,7 +1175,7 @@ export function createEngine(opts: EngineOptions): Engine {
     rememberCommand,
     skillsCommand() {
       record("skills_command", { loaded: skillCatalog.skills.length, rejected: skillCatalog.rejected.length, offered: skillsOn });
-      for (const l of skillsListing(skillCatalog, opts.filesEnabled)) out.line(dim(l));
+      for (const l of skillsListing(skillCatalog)) out.line(dim(l));
     },
     useModel(next, nextId, nextReasoning, nextStream) {
       assertIdle();

@@ -3,7 +3,7 @@
 // other states. Pure: the caller prints (the terminal dims some lines; the web host logs them).
 import fs from "node:fs";
 import path from "node:path";
-import { isLoopbackUrl, type Config } from "./config.ts";
+import type { Config } from "./config.ts";
 import type { SessionInfo } from "./session.ts";
 import { skillsBanner } from "./skills/listing.ts";
 import { formulasBanner } from "./calc/formulas.ts";
@@ -18,16 +18,8 @@ export interface BannerLine {
   dim: boolean;
 }
 
-/** What the settings say about where the model runs and whether the file tools are offered, before any session exists. */
-export function runtimeOf(cfg: Pick<Config, "provider" | "ollamaBaseUrl" | "ollamaModel" | "bedrockModel" | "anthropicModel" | "allowCloudFiles">): { provider: Config["provider"]; model: string; modelIsLocal: boolean; filesEnabled: boolean } {
-  const modelIsLocal = cfg.provider === "ollama" && isLoopbackUrl(cfg.ollamaBaseUrl);
-  const model = cfg.provider === "ollama" ? cfg.ollamaModel : cfg.provider === "bedrock" ? cfg.bedrockModel : cfg.anthropicModel;
-  return { provider: cfg.provider, model, modelIsLocal, filesEnabled: modelIsLocal || cfg.allowCloudFiles };
-}
-
 /** The workspace sentence. For a model that is not on this machine it says that what it reads is sent to the provider. */
-export function workspaceLine(info: Pick<SessionInfo, "filesEnabled" | "modelIsLocal">, workspaceRoot: string): string {
-  if (!info.filesEnabled) return "File access: OFF (ALLOW_CLOUD_FILES=off): this model is not on this machine, so no workspace file is read.";
+export function workspaceLine(info: Pick<SessionInfo, "modelIsLocal">, workspaceRoot: string): string {
   if (info.modelIsLocal) return `Workspace (the only folder the harness may read): ${workspaceRoot}`;
   return `Workspace (the only folder the harness may read): ${workspaceRoot}. Files the model reads there are sent to the provider; put only the files you mean to share in it.`;
 }
@@ -58,7 +50,7 @@ export function sessionBanner(i: BannerInput): BannerLine[] {
   out.push({ kind: "model", text: modelLine(cfg, info.modelIsLocal), dim: info.modelIsLocal });
   out.push({ kind: "workspace", text: workspaceLine(info, i.workspaceRoot), dim: info.modelIsLocal });
   out.push({ kind: "audit", text: `Audit log: ${i.auditPath}`, dim: true });
-  const skills = skillsBanner(info.skills, info.filesEnabled);
+  const skills = skillsBanner(info.skills);
   if (skills) out.push({ kind: "skills", text: skills, dim: true });
   const formulas = formulasBanner(FORMULA_REPORT);
   if (formulas) out.push({ kind: "formulas", text: formulas, dim: false });

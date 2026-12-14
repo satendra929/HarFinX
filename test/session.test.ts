@@ -65,7 +65,7 @@ test("a session opens from settings: id, workspace, audit file, plain facts; clo
     assert.match(session.id, /^[0-9a-f]{6}$/);
     assert.equal(session.workspaceRoot, fs.realpathSync.native(ws));
     assert.equal(path.dirname(session.auditPath), path.join(base, "audit"));
-    assert.deepEqual({ provider: session.info.provider, local: session.info.modelIsLocal, files: session.info.filesEnabled }, { provider: "ollama", local: true, files: true });
+    assert.deepEqual({ provider: session.info.provider, local: session.info.modelIsLocal }, { provider: "ollama", local: true });
     assert.equal(await session.engine.ask("Hi?"), true);
   } finally {
     await session.close();
@@ -83,11 +83,11 @@ test("startup notes arrive through `note`, in the order the CLI printed them", a
   const base = tempBase();
   const notes: string[] = [];
   const { client } = scripted();
-  const { session } = open({ config: config(base, { PROVIDER: "anthropic", ALLOW_CLOUD_FILES: "off", PAGE_RERANK: "on", FACTS: "ask" }), workspaceDir: folder(base, "ws"), modelFor: () => client, note: (l) => notes.push(l) });
+  const { session } = open({ config: config(base, { PROVIDER: "anthropic", PAGE_RERANK: "on", FACTS: "ask" }), workspaceDir: folder(base, "ws"), modelFor: () => client, note: (l) => notes.push(l) });
   try {
-    assert.deepEqual(notes, ["PAGE_RERANK=on is ignored: it needs a local Ollama model and file tools.", "FACTS=ask is ignored: saved facts need file access."]);
-    assert.equal(session.info.filesEnabled, false);
-    assert.equal(session.info.facts, undefined);
+    assert.deepEqual(notes, ["PAGE_RERANK=on is ignored: it needs a local Ollama model."]);
+    assert.equal(session.info.modelIsLocal, false);
+    assert.equal(session.info.facts?.mode, "ask"); // saved facts work with a remote model too
   } finally {
     await session.close();
   }

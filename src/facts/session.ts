@@ -11,7 +11,7 @@ import { NOTE_MAX, sameFact, type FactRow, type FactsMode, type FactStore } from
 const PENDING_MAX = 20;
 const LATEST_SHOWN = 10;
 
-export const FACTS_OFF = "Saved facts are off. Set FACTS=ask (you approve each save) or FACTS=auto in .env; they need file access.";
+export const FACTS_OFF = "Saved facts are off. Set FACTS=ask (you approve each save) or FACTS=auto in .env.";
 
 export interface FactsSessionOptions {
   mode: FactsMode;

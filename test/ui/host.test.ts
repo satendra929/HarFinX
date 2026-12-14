@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHost } from "../../src/ui/http.ts";
 import type { HostSession } from "../../src/ui/sessions.ts";
+import type { ModelCatalog } from "../../src/modelCatalog.ts";
 
 const TOKEN = "test-token-0123456789";
 const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "harfinx-ui-host-")));
@@ -28,25 +29,27 @@ interface Fake {
   busy: boolean;
   stopWorksAfter: number;
   askFails?: boolean;
+  /** The model the page chose when it opened the session (none: the settings' own). */
+  model?: { provider: string; model: string };
 }
 
-function rig(opts: { maxSessions?: number; closeAfterMs?: number; orphanMs?: number; maxUploadBytes?: number; maxPreviewBytes?: number; vendorDir?: string; info?: { provider?: string; model?: string; modelIsLocal?: boolean; filesEnabled?: boolean } } = {}) {
+function rig(opts: { maxSessions?: number; closeAfterMs?: number; orphanMs?: number; maxUploadBytes?: number; maxPreviewBytes?: number; vendorDir?: string; models?: () => Promise<ModelCatalog> } = {}) {
   const root = path.join(base, `root-${Math.random().toString(36).slice(2)}`);
   const fakes: Fake[] = [];
   const logs: string[] = [];
   let n = 0;
   const host = createHost({
-    sessionFactory: ({ onEvent }) => {
-      const f = { closed: 0, asked: [] as string[], stopCalls: 0, busy: false, stopWorksAfter: 1 } as Fake;
+    sessionFactory: ({ onEvent, model }) => {
+      const f = { closed: 0, asked: [] as string[], stopCalls: 0, busy: false, stopWorksAfter: 1, ...(model ? { model } : {}) } as Fake;
       f.emit = onEvent;
       f.session = {
         id: `s${++n}`,
-        info: { provider: "ollama", modelIsLocal: true, filesEnabled: true },
+        info: { provider: model?.provider ?? "ollama", modelIsLocal: (model?.provider ?? "ollama") === "ollama" },
         engine: {
           get busy() {
             return f.busy;
           },
-          modelId: () => "fake-model",
+          modelId: () => model?.model ?? "fake-model",
           ask: (text: string) => {
             f.asked.push(text);
             if (f.askFails) return Promise.reject(new Error("boom"));
@@ -242,7 +245,7 @@ test("open, list, held folder 409 (also by case), cap 429, ask rules, stop, clos
   try {
     const a = await post(port, "/api/sessions", { workspace: "Apple", create: true });
     assert.equal(a.status, 201);
-    assert.deepEqual({ ...a.json, id: "x" }, { id: "x", workspace: "Apple", model: "fake-model", provider: "ollama", modelIsLocal: true, filesEnabled: true });
+    assert.deepEqual({ ...a.json, id: "x" }, { id: "x", workspace: "Apple", model: "fake-model", provider: "ollama", modelIsLocal: true });
     assert.equal((await post(port, "/api/sessions", { workspace: "Apple", create: true })).status, 409);
     if (process.platform === "win32") assert.equal((await post(port, "/api/sessions", { workspace: "APPLE", create: false })).status, 409);
     assert.equal((await post(port, "/api/sessions", { workspace: "Tesla", create: true })).status, 201);
@@ -628,24 +631,62 @@ test("stopping the host closes every session", async () => {
   assert.deepEqual(fakes.map((f) => f.closed), [1, 1]);
 });
 
-test("GET /api/info tells the page where the model runs; with file tools off no upload is taken", async () => {
-  const { host, port } = await started({ info: { provider: "bedrock", model: "m", modelIsLocal: false, filesEnabled: false } });
+const CATALOG: ModelCatalog = {
+  models: [
+    { provider: "ollama", model: "gemma4:12b", label: "gemma4:12b (gemma)", where: "this machine", local: true },
+    { provider: "bedrock", model: "us.example-1", label: "us.example-1", where: "Amazon Bedrock (us-west-2)", local: false },
+  ],
+  default: { provider: "ollama", model: "gemma4:12b" },
+  notes: [],
+};
+
+test("GET /api/models lists what a session may start on; without a list the answer is empty; the token is needed", async () => {
+  const { host, port } = await started({ models: async () => CATALOG });
   try {
-    assert.deepEqual((await call(port, "GET", "/api/info")).json, { provider: "bedrock", model: "m", modelIsLocal: false, filesEnabled: false });
-    assert.equal((await call(port, "GET", "/api/info", { token: null })).status, 401); // the token is needed here too
-    const opened = (await call(port, "POST", "/api/sessions", { body: JSON.stringify({ workspace: "Acme", create: true }), headers: { "content-type": "application/json" } })).json;
-    const refused = await call(port, "POST", `/api/sessions/${opened.id}/files?name=a.pdf`, { body: Buffer.from("%PDF-1.4 x"), headers: { "content-type": "application/octet-stream", "content-length": "10" } });
-    assert.equal(refused.status, 403);
-    assert.match(refused.json.error, /File tools are off/);
+    assert.deepEqual((await call(port, "GET", "/api/models")).json, CATALOG);
+    assert.equal((await call(port, "GET", "/api/models", { token: null })).status, 401);
+  } finally {
+    await host.stop();
+  }
+  const bare = await started();
+  try {
+    assert.deepEqual((await call(bare.port, "GET", "/api/models")).json, { models: [], default: null, notes: [] });
+  } finally {
+    await bare.host.stop();
+  }
+});
+
+test("a session opens on the model the page chose: local or remote alike, with no extra gate; one that is not listed is refused", async () => {
+  const { host, port, fakes } = await started({ models: async () => CATALOG });
+  try {
+    const remote = await post(port, "/api/sessions", { workspace: "Acme", create: true, provider: "bedrock", model: "us.example-1" });
+    assert.equal(remote.status, 201);
+    assert.deepEqual({ ...remote.json, id: "x" }, { id: "x", workspace: "Acme", model: "us.example-1", provider: "bedrock", modelIsLocal: false });
+    assert.deepEqual(fakes[0].model, { provider: "bedrock", model: "us.example-1" });
+    const local = await post(port, "/api/sessions", { workspace: "Beta", create: true, provider: "ollama", model: "gemma4:12b" });
+    assert.equal(local.status, 201);
+    assert.equal(local.json.modelIsLocal, true);
+    // an upload into a session on a remote model is taken like any other: there is no per-model gate
+    const up = await call(port, "POST", `/api/sessions/${remote.json.id}/files?name=a.pdf`, { body: Buffer.from("%PDF-1.4 x"), headers: { "content-type": "application/octet-stream", "content-length": "10" } });
+    assert.equal(up.status, 201);
+    for (const body of [{ provider: "ollama", model: "not-installed" }, { provider: "anthropic", model: "us.example-1" }, { provider: "bedrock" }, { model: "gemma4:12b" }, { provider: 1, model: 2 }]) {
+      const bad = await post(port, "/api/sessions", { workspace: "Gamma", create: true, ...body });
+      assert.equal(bad.status, 400, JSON.stringify(body));
+    }
+    assert.equal(fakes.length, 2, "a refused choice opens nothing");
+    // no choice at all: the settings' own model
+    const plain = await post(port, "/api/sessions", { workspace: "Delta", create: true });
+    assert.equal(plain.status, 201);
+    assert.equal(fakes[2].model, undefined);
   } finally {
     await host.stop();
   }
 });
 
-test("GET /api/info without info answers an empty object (the page then shows nothing)", async () => {
+test("a model choice is refused when the host has no list to check it against", async () => {
   const { host, port } = await started();
   try {
-    assert.deepEqual((await call(port, "GET", "/api/info")).json, {});
+    assert.equal((await post(port, "/api/sessions", { workspace: "Acme", create: true, provider: "ollama", model: "m" })).status, 400);
   } finally {
     await host.stop();
   }

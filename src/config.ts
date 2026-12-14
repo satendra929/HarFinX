@@ -35,8 +35,6 @@ export interface Config {
   /** UI_PORT: the port of the web page (npm start -- --ui); 0 picks a free one. */
   uiPort: number;
   auditDir: string;
-  /** ALLOW_CLOUD_FILES (default on; off is the opt-out): file tools also work with a model that is not on this machine. They still reach the workspace folder only, and the start says that the files a model reads are sent to the provider. */
-  allowCloudFiles: boolean;
   calcShape: "steps" | "expr";
   /** CALC_DISPLAY=exact: a plain calculator step with no dp is shown with 12 significant digits, as before the readable default (rollback switch). */
   calcDisplay: "readable" | "exact";
@@ -56,7 +54,7 @@ export interface Config {
   readMinPages: number;
   /** READ_SEARCH_FIRST=on (default off): also ask for a search when a long answer was given with no search in the question and the conversation is about a file. Costs a second reply and a search; no measured quality gain yet. */
   readSearchFirst: boolean;
-  /** PAGE_RERANK=on (default off): `search` asks the chat model to re-rank BM25's top ten pages and shows the best five (src/documents/rerank.ts). Local Ollama model and file tools only; costs about 5 seconds per search. */
+  /** PAGE_RERANK=on (default off): `search` asks the chat model to re-rank BM25's top ten pages and shows the best five (src/documents/rerank.ts). Local Ollama model only; costs about 5 seconds per search. */
   pageRerank: boolean;
   /** SKILLS_DIR (default "skills", inside the project; "off" disables): the folder of skills (src/skills/). */
   skillsDir: string;
@@ -96,7 +94,7 @@ export const featuresOf = (c: Features): Features => ({
 
 /**
  * Whether a model server URL points at this machine (localhost, 127.x.x.x or ::1). A server anywhere else is treated as a
- * cloud model: the start says that file contents are sent to it (and ALLOW_CLOUD_FILES=off turns file tools off for it).
+ * cloud model: the start says that file contents are sent to it.
  */
 export function isLoopbackUrl(url: string): boolean {
   try {
@@ -105,6 +103,28 @@ export function isLoopbackUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** One model of one provider: what a session runs on. `PROVIDER` and its model setting give the default; a session may choose another. */
+export interface ModelChoice {
+  provider: Provider;
+  model: string;
+}
+
+/** The model id the settings name for their provider (OLLAMA_MODEL, BEDROCK_MODEL or ANTHROPIC_MODEL). */
+export function modelOf(cfg: Pick<Config, "provider" | "ollamaModel" | "bedrockModel" | "anthropicModel">): string {
+  return cfg.provider === "ollama" ? cfg.ollamaModel : cfg.provider === "bedrock" ? cfg.bedrockModel : cfg.anthropicModel;
+}
+
+/** The settings with this model in place of the default one. Nothing else changes: keys, windows and every switch stay as set. `source` is what the record says chose it. */
+export function withModel(cfg: Config, choice: ModelChoice, source: "session choice" | "command line" = "session choice"): Config {
+  const key = choice.provider === "ollama" ? "ollamaModel" : choice.provider === "bedrock" ? "bedrockModel" : "anthropicModel";
+  const name = choice.provider === "ollama" ? "OLLAMA_MODEL" : choice.provider === "bedrock" ? "BEDROCK_MODEL" : "ANTHROPIC_MODEL";
+  // The settings record (shown by /settings and written to the audit log) says what the session really runs on.
+  // (a value typed on the command line is marked even when it equals the default: the person chose it)
+  const marked = (shown: string, value: string) => shown !== value || source === "command line";
+  const settings = cfg.settings.map((s) => (s.name === "PROVIDER" && marked(s.shown, choice.provider) ? { ...s, shown: choice.provider, source } : s.name === name && marked(s.shown, choice.model) ? { ...s, shown: choice.model, source } : s));
+  return { ...cfg, provider: choice.provider, [key]: choice.model, settings };
 }
 
 /** The URL without any user:password part, for the audit log; a text that is not a URL is not logged at all. */
@@ -133,7 +153,7 @@ export const parseTemperature = (raw: string | undefined): number | undefined =>
  * The settings from these variables (`env`) and this .env text (none by default). Pure: tests use it, so a local .env never
  * changes a test. A bad value, or a key in .env that is no setting, stops it with every problem named at once.
  */
-export function configFrom(env: Readonly<Record<string, string | undefined>>, dotenvText?: string, overrides: { model?: string; workspace?: string } = {}): Config {
+export function configFrom(env: Readonly<Record<string, string | undefined>>, dotenvText?: string, overrides: { workspace?: string } = {}): Config {
   const r = new SettingsReader(env, dotenvText === undefined ? {} : parseEnv(dotenvText.replace(/^﻿/, ""))); // Windows tools often start a UTF-8 file with a byte-order mark
   const experiment = { category: "experiment" } as const;
   const rollback = { category: "rollback" } as const;
@@ -144,10 +164,10 @@ export function configFrom(env: Readonly<Record<string, string | undefined>>, do
   const workspacesDir = r.text("WORKSPACES_DIR", "workspaces");
   const cfg: Config = {
     provider,
-    ollamaModel: resolveModel(overrides.model?.trim() || ollamaModel),
+    ollamaModel: resolveModel(ollamaModel),
     ollamaBaseUrl: r.text("OLLAMA_BASE_URL", "http://localhost:11434/v1", { show: withoutCredentials }),
     ollamaContext: r.int("OLLAMA_CONTEXT_LENGTH", 2048, 1_048_576, DEFAULT_OLLAMA_CONTEXT),
-    ollamaTemperature: provider === "ollama" ? temperature : undefined,
+    ollamaTemperature: temperature, // used only when an Ollama model runs (src/model.ts); a session may choose one whatever PROVIDER says
     anthropicModel: r.text("ANTHROPIC_MODEL", "claude-haiku-5-5"),
     anthropicApiKey: r.text("ANTHROPIC_API_KEY", "", { secret: true }),
     subscriptionTokenSet: r.isSet("ANTHROPIC_OAUTH_TOKEN") || r.isSet("ANTHROPIC_AUTH_TOKEN"),
@@ -158,7 +178,6 @@ export function configFrom(env: Readonly<Record<string, string | undefined>>, do
     workspaceDir: r.text("WORKSPACE_DIR", `${workspacesDir}/default`),
     uiPort: r.int("UI_PORT", 0, 65535, 8787),
     auditDir: r.text("AUDIT_DIR", "audit"),
-    allowCloudFiles: r.onOff("ALLOW_CLOUD_FILES", true),
     skillsDir,
     skillsDirExplicit: r.settings.find((s) => s.name === "SKILLS_DIR")?.source !== "default",
     figureFallback: r.choice("FIGURE_FALLBACK", ["redact", "warn"] as const, "redact"),
@@ -181,7 +200,6 @@ export function configFrom(env: Readonly<Record<string, string | undefined>>, do
     envFileFound: dotenvText !== undefined,
   };
   r.done();
-  if (overrides.model?.trim()) r.override("OLLAMA_MODEL", cfg.ollamaModel); // --model wins: the record says so
   if (overrides.workspace !== undefined) {
     // --workspace wins over WORKSPACE_DIR: it opens workspaces/<name>
     cfg.workspaceDir = `${cfg.workspacesDir}/${checkWorkspaceName(overrides.workspace)}`;
@@ -193,8 +211,8 @@ export function configFrom(env: Readonly<Record<string, string | undefined>>, do
 /** The switches' defaults (nothing set, no .env): the engine's defaults, so the CLI and an engine built elsewhere agree. */
 export const DEFAULT_FEATURES: Readonly<Features> = Object.freeze(featuresOf(configFrom({})));
 
-/** The settings of this run: the process environment and the project's .env (if there is one). `overrides.model` (the --model flag) wins over OLLAMA_MODEL; either may be a short name such as "gemma". `overrides.workspace` (--workspace) wins over WORKSPACE_DIR. */
-export function loadConfig(overrides: { model?: string; workspace?: string } = {}): Config {
+/** The settings of this run: the process environment and the project's .env (if there is one). `overrides.workspace` (--workspace) wins over WORKSPACE_DIR. The --model flag is applied afterwards, with `withModel`, because the model may be any provider's (src/modelCatalog.ts). */
+export function loadConfig(overrides: { workspace?: string } = {}): Config {
   return configFrom(process.env, readDotenv(), overrides);
 }
 

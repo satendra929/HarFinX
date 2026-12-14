@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { configFrom, DEFAULT_FEATURES, DEFAULT_OLLAMA_CONTEXT, featuresOf, isLoopbackUrl, settingsForAudit, withoutCredentials, type Config } from "../src/config.ts";
+import { configFrom, DEFAULT_FEATURES, DEFAULT_OLLAMA_CONTEXT, featuresOf, isLoopbackUrl, modelOf, settingsForAudit, withModel, withoutCredentials, type Config } from "../src/config.ts";
 import { settingsListing } from "../src/switches.ts";
 
 const window = (raw: string) => configFrom({ OLLAMA_CONTEXT_LENGTH: raw }).ollamaContext;
@@ -29,9 +29,9 @@ test("withoutCredentials: a user:password part never reaches the audit log; the 
 
 // [variable, value, field, expected]: the on/off grammar (on, off, 1, 0, any case) and the choices (any case).
 const VALUES: [string, string, keyof Config, unknown][] = [
-  ["ALLOW_CLOUD_FILES", "1", "allowCloudFiles", true],
-  ["ALLOW_CLOUD_FILES", "On", "allowCloudFiles", true],
-  ["ALLOW_CLOUD_FILES", "0", "allowCloudFiles", false],
+  ["PAGE_RERANK", "1", "pageRerank", true],
+  ["PAGE_RERANK", "On", "pageRerank", true],
+  ["PAGE_RERANK", "0", "pageRerank", false],
   ["FIGURE_FALLBACK", " WARN ", "figureFallback", "warn"],
   ["FIGURE_FALLBACK", "redact", "figureFallback", "redact"],
   ["PAGE_RERANK", "on", "pageRerank", true],
@@ -60,32 +60,32 @@ test("settings: each value parses by the one grammar (a table: variable, value, 
 test("settings: nothing set gives the documented defaults, and the engine's defaults are the same ones", () => {
   const c = configFrom({});
   assert.deepEqual(
-    [c.provider, c.ollamaModel, c.allowCloudFiles, c.figureFallback, c.pageRerank, c.statementTool, c.fileListFirst, c.readSearchFirst, c.calcShape, c.calcDisplay, c.calcRefuse, c.emptyReplyNudge, c.ratioGuidance, c.facts, c.readMinPages, c.skillsDir, c.skillsDirExplicit, c.envFileFound],
-    ["ollama", "gemma4:12b", true, "redact", false, false, true, false, "steps", "readable", true, true, false, "off", 3, "skills", false, false],
+    [c.provider, c.ollamaModel, c.figureFallback, c.pageRerank, c.statementTool, c.fileListFirst, c.readSearchFirst, c.calcShape, c.calcDisplay, c.calcRefuse, c.emptyReplyNudge, c.ratioGuidance, c.facts, c.readMinPages, c.skillsDir, c.skillsDirExplicit, c.envFileFound],
+    ["ollama", "gemma4:12b", "redact", false, false, true, false, "steps", "readable", true, true, false, "off", 3, "skills", false, false],
   );
   assert.deepEqual(DEFAULT_FEATURES, featuresOf(c));
 });
 
 test("settings: every bad value is named in one message, with the allowed values; nonsense is never taken as off", () => {
-  const bad = { STATEMENT_TOOL: "yes", FILE_LIST_FIRST: "no", ALLOW_CLOUD_FILES: "true", CALC_SHAPE: "other", PROVIDER: "openai", READ_MIN_PAGES: "6", OLLAMA_TEMPERATURE: "1e0", FACTS: "on", CONTEXT_TRIM_LINE: "2" };
+  const bad = { STATEMENT_TOOL: "yes", FILE_LIST_FIRST: "no", CALC_SHAPE: "other", PROVIDER: "openai", READ_MIN_PAGES: "6", OLLAMA_TEMPERATURE: "1e0", FACTS: "on", CONTEXT_TRIM_LINE: "2" };
   assert.throws(
     () => configFrom(bad),
     (err: Error) => {
-      assert.match(err.message, /^9 settings are wrong:/);
-      for (const re of [/STATEMENT_TOOL must be on or off \(or 1 or 0\) \(got "yes"\)/, /FILE_LIST_FIRST must be on or off/, /ALLOW_CLOUD_FILES must be on or off/, /CALC_SHAPE must be "steps" or "expr"/, /PROVIDER must be "ollama", "anthropic" or "bedrock"/, /READ_MIN_PAGES must be a whole number from 0 to 5/, /OLLAMA_TEMPERATURE must be a number from 0 to 2/, /FACTS must be "off", "ask" or "auto"/, /CONTEXT_TRIM_LINE must be on or off/]) assert.match(err.message, re);
+      assert.match(err.message, /^8 settings are wrong:/);
+      for (const re of [/STATEMENT_TOOL must be on or off \(or 1 or 0\) \(got "yes"\)/, /FILE_LIST_FIRST must be on or off/, /CALC_SHAPE must be "steps" or "expr"/, /PROVIDER must be "ollama", "anthropic" or "bedrock"/, /READ_MIN_PAGES must be a whole number from 0 to 5/, /OLLAMA_TEMPERATURE must be a number from 0 to 2/, /FACTS must be "off", "ask" or "auto"/, /CONTEXT_TRIM_LINE must be on or off/]) assert.match(err.message, re);
       return true;
     },
   );
   assert.throws(() => configFrom({ REASONING_HISTORY: "sometimes" }), /^Error: REASONING_HISTORY must be "drop", "latest" or "keep" \(got "sometimes"\)\.$/); // one problem: one plain line
 });
 
-test("settings: the environment wins over .env, .env over the default; --model wins over both; each value says where it came from", () => {
+test("settings: the environment wins over .env, .env over the default; each value says where it came from", () => {
   const dotenv = "STATEMENT_TOOL=on\nCALC_DISPLAY=exact\nOLLAMA_MODEL=qwen\n# a comment\nexport FACTS=\"ask\"\n";
   const c = configFrom({ CALC_DISPLAY: "readable" }, dotenv);
   assert.deepEqual([c.statementTool, c.calcDisplay, c.ollamaModel, c.facts, c.envFileFound], [true, "readable", "qwen3:14b", "ask", true]);
   const source = (name: string) => c.settings.find((s) => s.name === name)?.source;
   assert.deepEqual([source("STATEMENT_TOOL"), source("CALC_DISPLAY"), source("PAGE_RERANK")], [".env", "environment", "default"]);
-  const flagged = configFrom({ OLLAMA_MODEL: "qwen" }, undefined, { model: "gemma" });
+  const flagged = withModel(configFrom({ OLLAMA_MODEL: "qwen" }), { provider: "ollama", model: "gemma4:12b" }, "command line"); // --model
   assert.equal(flagged.ollamaModel, "gemma4:12b");
   assert.deepEqual(settingsForAudit(flagged.settings).OLLAMA_MODEL, { value: "gemma4:12b", source: "command line" }); // the record names the model in use
   assert.equal(configFrom({}, "﻿FACTS=ask\n").facts, "ask"); // a .env saved with a byte-order mark (Windows PowerShell) reads the same
@@ -127,9 +127,34 @@ test("settings: the Amazon Bedrock provider's settings, defaults and secret key"
   assert.equal(settingsForAudit(d.settings).AWS_BEARER_TOKEN_BEDROCK.value, "not set");
 });
 
-test("settings: file tools work with remote models by default; ALLOW_CLOUD_FILES=off is the opt-out", () => {
-  assert.equal(configFrom({}).allowCloudFiles, true);
-  assert.equal(configFrom({ ALLOW_CLOUD_FILES: "off" }).allowCloudFiles, false);
+test("settings: the audit record of a session on a chosen model says so, and the settings passed in keep their record", () => {
+  const base = configFrom({ PROVIDER: "ollama" });
+  const b = withModel(base, { provider: "bedrock", model: "us.example-1" });
+  const row = (c: Config, n: string) => c.settings.find((s) => s.name === n);
+  assert.deepEqual([row(b, "PROVIDER")?.shown, row(b, "PROVIDER")?.source, row(b, "BEDROCK_MODEL")?.shown, row(b, "BEDROCK_MODEL")?.source], ["bedrock", "session choice", "us.example-1", "session choice"]);
+  assert.equal(row(b, "OLLAMA_MODEL")?.source, "default"); // an unchosen model keeps its record
+  assert.deepEqual([row(base, "PROVIDER")?.shown, row(base, "BEDROCK_MODEL")?.shown], ["ollama", "us.amazon.ergo-1.0"]);
+  const same = withModel(base, { provider: "ollama", model: base.ollamaModel }); // the default chosen in a session: nothing is marked
+  assert.deepEqual(same.settings, base.settings);
+  const typed = withModel(base, { provider: "ollama", model: base.ollamaModel }, "command line"); // typed on the command line: marked even when equal
+  assert.equal(typed.settings.find((x) => x.name === "OLLAMA_MODEL")?.source, "command line");
+});
+
+test("settings: a retired setting found in .env is named as removed, not as unknown", () => {
+  assert.throws(() => configFrom({}, "ALLOW_CLOUD_FILES=on\n"), /ALLOW_CLOUD_FILES in \.env was removed: file tools now work with every model.*Delete that line from \.env\./);
+  assert.throws(() => configFrom({}, "SOMETHING_ELSE=1\n"), /SOMETHING_ELSE in \.env is not a HarFinX setting/);
+});
+
+test("settings: a model chosen for a session replaces only that model; the rest of the settings stay", () => {
+  const base = configFrom({ PROVIDER: "ollama", AWS_BEARER_TOKEN_BEDROCK: "k", OLLAMA_TEMPERATURE: "0.3", OLLAMA_CONTEXT_LENGTH: "8192" });
+  assert.equal(modelOf(base), "gemma4:12b");
+  const b = withModel(base, { provider: "bedrock", model: "us.example-1" });
+  assert.deepEqual([b.provider, modelOf(b), b.bedrockModel, b.ollamaModel, b.bedrockApiKey, b.ollamaTemperature, b.ollamaContext], ["bedrock", "us.example-1", "us.example-1", "gemma4:12b", "k", 0.3, 8192]);
+  const a = withModel(base, { provider: "anthropic", model: "claude-x" });
+  assert.deepEqual([a.provider, a.anthropicModel, modelOf(a)], ["anthropic", "claude-x", "claude-x"]);
+  assert.equal(base.provider, "ollama", "the settings passed in are not changed");
+  // the temperature is a setting of its own: it follows an Ollama model chosen while PROVIDER names another provider
+  assert.equal(withModel(configFrom({ PROVIDER: "bedrock", OLLAMA_TEMPERATURE: "0.5" }), { provider: "ollama", model: "m" }).ollamaTemperature, 0.5);
 });
 
 test(".env.example names every setting, and each value written there is the setting's default", () => {

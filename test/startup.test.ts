@@ -9,7 +9,7 @@ import { configFrom } from "../src/config.ts";
 // The wording below is what the terminal chat printed before the builder existed (src/cli.ts), written out line by line, so a change
 // to a sentence or to which lines are dim shows up here. Skills and formulas lines have their own tests.
 const emptySkills = { dir: undefined, notes: [], skills: [], rejected: [] } as never;
-const info = (o: Partial<BannerInput["info"]> = {}): BannerInput["info"] => ({ provider: "ollama", modelIsLocal: true, filesEnabled: true, skills: emptySkills, ...o });
+const info = (o: Partial<BannerInput["info"]> = {}): BannerInput["info"] => ({ provider: "ollama", modelIsLocal: true, skills: emptySkills, ...o });
 const input = (o: Partial<BannerInput> = {}): BannerInput => ({
   cfg: { provider: "ollama", bedrockRegion: "us-west-2", envFileFound: true },
   modelId: "gemma4:12b",
@@ -43,7 +43,6 @@ test("a model that is not local: the lines are plain and say that files are sent
   assert.deepEqual(remote("ollama")[2], ["workspace", false, sent]);
   assert.deepEqual(remote("bedrock")[1], ["model", false, "Model: CLOUD (Amazon Bedrock, us-west-2; prompts and any file contents are sent to it)"]);
   assert.deepEqual(remote("anthropic")[1], ["model", false, "Model: CLOUD (prompts and any file contents are sent to the provider)"]);
-  assert.deepEqual(remote("anthropic", { filesEnabled: false })[2], ["workspace", false, "File access: OFF (ALLOW_CLOUD_FILES=off): this model is not on this machine, so no workspace file is read."]);
 });
 
 test("saved facts and skills lines", () => {
@@ -55,7 +54,7 @@ test("saved facts and skills lines", () => {
 });
 
 test("the sentences are the same ones the one-off mode prints on stderr", () => {
-  assert.equal(workspaceLine({ filesEnabled: true, modelIsLocal: true }, "R"), "Workspace (the only folder the harness may read): R");
+  assert.equal(workspaceLine({ modelIsLocal: true }, "R"), "Workspace (the only folder the harness may read): R");
   assert.equal(modelLine({ provider: "ollama", bedrockRegion: "x" }, true), "Model: local (nothing leaves this machine)");
 });
 

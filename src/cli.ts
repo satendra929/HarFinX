@@ -3,22 +3,16 @@
 // audit) is in src/engine.ts, so both can run in tests with a scripted model.
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
-import { loadConfig, type Provider } from "./config.ts";
+import { loadConfig, withModel } from "./config.ts";
 import { settingsListing } from "./switches.ts";
-import { aliasOf, findInstalled, listInstalledModels, parseArgs, resolveModel } from "./modelChoice.ts";
+import { parseArgs } from "./modelChoice.ts";
+import { availableModels, chooseModel, modelRef, sameModel } from "./modelCatalog.ts";
 import { PROJECT_ROOT } from "./workspace.ts";
-import { friendlyError } from "./errors.ts";
 import { dim } from "./engine.ts";
 import { createSession } from "./session.ts";
 import { FORMULA_REPORT, FUNCTIONS } from "./calc/functions.ts";
 import { formulasListing } from "./calc/formulas.ts";
 import { legacyWorkspaceHint, sessionBanner, workspaceLine } from "./startup.ts";
-
-/** Where a cloud provider's model is chosen (the model is fixed for a run; only Ollama can switch). */
-const CLOUD_MODEL_HINT: Record<Exclude<Provider, "ollama">, string> = {
-  anthropic: "For the Anthropic provider, set ANTHROPIC_MODEL in .env.",
-  bedrock: "For Amazon Bedrock, set BEDROCK_MODEL in .env.",
-};
 
 // Clickable page references (OSC 8 links) only in terminals known to support them; elsewhere the escape codes would print as junk.
 const linkSupported = !!process.stdout.isTTY && !!(process.env.WT_SESSION || process.env.TERM_PROGRAM === "vscode");
@@ -26,8 +20,9 @@ const linkSupported = !!process.stdout.isTTY && !!(process.env.WT_SESSION || pro
 async function main(): Promise<void> {
   const parsed = parseArgs(process.argv.slice(2));
   if (parsed.error) throw new Error(parsed.error);
-  const cfg = loadConfig({ model: parsed.model, workspace: parsed.workspace });
-  if (parsed.model && cfg.provider !== "ollama") throw new Error(`--model applies to local Ollama models. ${CLOUD_MODEL_HINT[cfg.provider]}`);
+  let cfg = loadConfig({ workspace: parsed.workspace });
+  // --model: any model available, local or remote, as the page offers them (provider/model, an id, a short name such as gemma).
+  if (parsed.model) cfg = withModel(cfg, chooseModel(parsed.model, await availableModels(cfg)), "command line");
 
   if (parsed.ui) {
     // The web page: the same settings, the same engine. Imported only now, so the chat's start is as before.
@@ -54,39 +49,36 @@ async function main(): Promise<void> {
   const modelId = () => engine.modelId();
   const { ask } = engine;
 
-  // /model: list the models installed in Ollama, or switch to one for the rest of the session. The conversation
-  // continues; the reasoning settings follow the new model. Only at the prompt, never during an answer.
+  // /model: list every model available (local or remote), or switch to another Ollama model for the rest of the session. The
+  // conversation continues; the reasoning settings follow the new model. A chat keeps its provider (what the earlier answers read
+  // would otherwise go to another provider unannounced), and a remote model's earlier turns carry its own signed reasoning, so
+  // any other switch starts a new chat. Only at the prompt, never during an answer.
   async function modelCommand(arg: string): Promise<void> {
-    if (cfg.provider !== "ollama") {
-      console.log(`Model switching covers local Ollama models only. ${CLOUD_MODEL_HINT[cfg.provider]}`);
-      return;
-    }
-    let installed: string[];
-    try {
-      installed = await listInstalledModels(cfg.ollamaBaseUrl);
-    } catch (err) {
-      console.error(`Could not list the installed models: ${friendlyError(err instanceof Error ? err.message : String(err), cfg.provider, modelId())}`);
-      return;
-    }
+    const catalog = await availableModels(cfg);
+    const current = { provider: cfg.provider, model: modelId() };
     if (!arg) {
-      console.log("Installed models:");
-      installed.forEach((m, i) => {
-        const short = aliasOf(m);
-        console.log(`  ${i + 1}. ${m}${short ? ` (${short})` : ""}${m === modelId() ? "   <- in use" : ""}`);
-      });
-      console.log(dim("Switch with /model <number, short name or tag>, for example /model gemma"));
+      console.log("Models you can use:");
+      catalog.models.forEach((m, i) => console.log(`  ${i + 1}. ${m.label}  (${m.where})${sameModel(m, current) ? "   <- in use" : ""}`));
+      for (const n of catalog.notes) console.log(dim(n));
+      console.log(dim("Switch with /model <number, name or provider/model> among the Ollama models. Any other model needs a new chat: npm start -- --model <provider/model>"));
       return;
     }
-    const target = findInstalled(arg, installed);
-    if (!target) {
-      console.error(/^\d+$/.test(arg) ? `There is no model number ${arg}. Type /model to see the list.` : `"${arg}" is not installed. Install it with: ollama pull ${resolveModel(arg)}`);
+    let target;
+    try {
+      target = chooseModel(arg, catalog, { number: true }); // a number from the list the person has just seen
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
       return;
     }
-    if (target === modelId()) {
-      console.log(dim(`Already using ${modelId()}.`));
+    if (sameModel(target, current)) {
+      console.log(dim(`Already using ${modelRef(current)}.`));
       return;
     }
-    session.switchModel(target);
+    if (target.provider !== "ollama" || cfg.provider !== "ollama") {
+      console.log(`${modelRef(target)} runs on ${target.where}, and this chat is on ${modelRef(current)}. Inside a chat only Ollama models can be switched: start a new chat on it with npm start -- --model ${modelRef(target)}`);
+      return;
+    }
+    session.switchModel(target.model);
     console.log(dim(`Now using ${modelId()}. The conversation continues; /new starts a fresh one.`));
   }
 

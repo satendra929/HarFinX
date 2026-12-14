@@ -1,4 +1,4 @@
-// Choosing the local model: short names, the --model flag, and the list of models installed in Ollama.
+// Choosing a model: short names for Ollama models, the command-line options, and the list of models installed in Ollama.
 // Pure helpers (no I/O) except listInstalledModels(), which asks the local Ollama server.
 import { ollamaRoot } from "./ollamaContext.ts";
 
@@ -22,7 +22,7 @@ export function aliasOf(tag: string): string | undefined {
 }
 
 export interface ParsedArgs {
-  /** Value of --model, as typed (resolve it with resolveModel). */
+  /** Value of --model, as typed (chooseModel in src/modelCatalog.ts finds it among the models available). */
   model?: string;
   /** Value of --workspace: the name of the workspace to open (a folder under WORKSPACES_DIR). */
   workspace?: string;
@@ -77,17 +77,6 @@ export function parseInstalled(body: unknown): string[] {
   const models = (body as { models?: { name?: unknown }[] } | null)?.models;
   if (!Array.isArray(models)) return [];
   return models.map((m) => m?.name).filter((n): n is string => typeof n === "string");
-}
-
-/**
- * Finds what the user typed among the installed models: a list number (1-based), a short name, a full tag, or a
- * name without a tag when the server lists it with ":latest". Undefined when nothing matches.
- */
-export function findInstalled(arg: string, installed: string[]): string | undefined {
-  const a = arg.trim();
-  if (/^\d+$/.test(a)) return installed[Number(a) - 1];
-  const tag = resolveModel(a);
-  return installed.find((m) => m === tag) ?? installed.find((m) => m === `${tag}:latest`);
 }
 
 /** Asks the local Ollama server which models are installed. Throws if it cannot be reached. */

@@ -165,7 +165,8 @@ dialog { border: 1px solid var(--line); border-radius: 8px; min-width: 340px; }
 #workspace-list { list-style: none; padding: 0; margin: 0 0 8px; max-height: 180px; overflow: auto; }
 #workspace-list button { width: 100%; text-align: left; margin: 2px 0; }
 dialog label { display: block; margin: 8px 0; }
-dialog input { width: 100%; padding: 5px; font: inherit; }
+dialog input, dialog select { width: 100%; padding: 5px; font: inherit; }
+#new-models-problem:empty { display: none; }
 dialog menu { display: flex; justify-content: flex-end; gap: 8px; padding: 0; }
 
 /* Under an answer and above a table: quiet text buttons that show when the answer is pointed at, focused or selected. */

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { aliasOf, DEFAULT_OLLAMA_MODEL, findInstalled, MODEL_ALIASES, parseArgs, parseInstalled, resolveModel } from "../src/modelChoice.ts";
+import { aliasOf, DEFAULT_OLLAMA_MODEL, MODEL_ALIASES, parseArgs, parseInstalled, resolveModel } from "../src/modelChoice.ts";
 import { configFrom } from "../src/config.ts";
 import { reasoningProfile } from "../src/reasoning.ts";
 
@@ -35,27 +35,14 @@ test("parseInstalled reads Ollama's tag list and tolerates odd bodies", () => {
   assert.deepEqual(parseInstalled(null), []);
 });
 
-test("findInstalled matches a list number, a short name, a tag, or a name served with :latest", () => {
-  const installed = ["qwen3:14b", "gemma4:12b", "mistral:latest"];
-  assert.equal(findInstalled("2", installed), "gemma4:12b");
-  assert.equal(findInstalled("gemma", installed), "gemma4:12b");
-  assert.equal(findInstalled("qwen3:14b", installed), "qwen3:14b");
-  assert.equal(findInstalled("mistral", installed), "mistral:latest");
-  assert.equal(findInstalled("9", installed), undefined);
-  assert.equal(findInstalled("0", installed), undefined);
-  assert.equal(findInstalled("phi4", installed), undefined);
-  assert.equal(findInstalled("gemma", ["qwen3:14b"]), undefined); // a known short name that is not installed
-});
-
 test("the default model is gemma4:12b", () => {
   assert.equal(DEFAULT_OLLAMA_MODEL, "gemma4:12b");
 });
 
-test("settings: the --model override wins over OLLAMA_MODEL; both accept short names", () => {
-  assert.equal(configFrom({}, undefined, { model: "qwen" }).ollamaModel, "qwen3:14b");
+test("settings: OLLAMA_MODEL accepts short names", () => {
   assert.equal(configFrom({ OLLAMA_MODEL: "qwen" }).ollamaModel, "qwen3:14b");
-  assert.equal(configFrom({ OLLAMA_MODEL: "qwen" }, undefined, { model: "gemma" }).ollamaModel, "gemma4:12b");
-  assert.equal(configFrom({ OLLAMA_MODEL: "qwen" }, undefined, { model: "llama3.1:8b" }).ollamaModel, "llama3.1:8b");
+  assert.equal(configFrom({ OLLAMA_MODEL: "gemma" }).ollamaModel, "gemma4:12b");
+  assert.equal(configFrom({ OLLAMA_MODEL: "llama3.1:8b" }).ollamaModel, "llama3.1:8b");
 });
 
 test("reasoning profile by model: Gemma has no thinking-off switch; other Ollama models keep the provider default", () => {

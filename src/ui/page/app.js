@@ -35,21 +35,13 @@ function announce(text) {
   st.textContent = "";
   setTimeout(() => void (st.textContent = text), 60);
 }
-// What the host says about the model before any session opens: a model that is not on this machine is shown in the bar at all times.
-let hostInfo = {};
-async function loadInfo() {
-  try {
-    hostInfo = await api("GET", "/api/info");
-  } catch {
-    return; // the badge is a help, not a requirement
-  }
+// A session on a model that is not on this machine says so in the bar for as long as it is the one shown.
+function renderBadge() {
   const badge = $("model-badge");
-  const parts = [];
-  if (hostInfo.modelIsLocal === false) parts.push(`Remote model (${hostInfo.provider}/${hostInfo.model}): files you ask about are sent to the provider`);
-  if (hostInfo.filesEnabled === false) parts.push("file tools are off");
-  badge.hidden = parts.length === 0;
-  badge.textContent = parts.join("; ");
-  renderFiles();
+  const s = current;
+  const remote = !!s && s.info.modelIsLocal === false;
+  badge.hidden = !remote;
+  badge.textContent = remote ? `Remote model (${s.info.provider}/${s.info.model}): your questions and the files it reads are sent to the provider` : "";
 }
 const say = (text) => void ($("status").textContent = text || "");
 
@@ -163,7 +155,7 @@ function renderDetails() {
   const row = (k, v) => dl.append(el("dt", "", k), el("dd", "", v));
   row("Workspace", s.workspace);
   row("Model", s.info.model);
-  row("Runs", s.info.modelIsLocal ? "on this machine" : "remote: files you ask about are sent to the provider");
+  row("Runs", s.info.modelIsLocal ? "on this machine" : "remote: your questions and the files it reads are sent to the provider");
   const u = s.usage;
   if (u) {
     const tok = (c) => `${c.input.toLocaleString("en-US")} in, ${c.output.toLocaleString("en-US")} out`;
@@ -193,10 +185,8 @@ function renderFiles() {
   const s = current;
   const note = $("drop-note");
   note.replaceChildren();
-  const filesOff = hostInfo.filesEnabled === false;
-  $("add-files").disabled = !s || !!s.uploading || filesOff;
-  if (filesOff) note.textContent = "File tools are off for this model (ALLOW_CLOUD_FILES=off): no file is read, so files are not added.";
-  else if (!s) note.textContent = "Open a session, then drop PDF files here.";
+  $("add-files").disabled = !s || !!s.uploading;
+  if (!s) note.textContent = "Open a session, then drop PDF files here.";
   else if (s.dropNotes && s.dropNotes.length) for (const n of s.dropNotes) note.append(el("div", n.warn ? "warn" : "", n.text));
   else note.textContent = "Drop PDF files here to add them to this workspace.";
   if (!s || !s.files) return;
@@ -584,6 +574,7 @@ function renderAsk() {
 
 function render() {
   renderSessions();
+  renderBadge();
   renderDetails();
   renderFiles();
   renderTranscript();
@@ -619,7 +610,7 @@ async function refreshFiles(s) {
 }
 
 async function adopt(info) {
-  const s = { id: info.id, workspace: info.workspace, info: { model: info.model, modelIsLocal: info.modelIsLocal }, turns: [], usage: undefined, files: undefined, open: false, busy: false, selected: undefined, abort: undefined };
+  const s = { id: info.id, workspace: info.workspace, info: { provider: info.provider, model: info.model, modelIsLocal: info.modelIsLocal }, turns: [], usage: undefined, files: undefined, open: false, busy: false, selected: undefined, abort: undefined };
   sessions.set(s.id, s);
   select(s);
   connect(s); // runs until the session ends; the question box enables when the stream is open
@@ -727,7 +718,6 @@ async function uploadOne(s, file) {
 }
 
 async function addFiles(s, files, notes) {
-  if (hostInfo.filesEnabled === false) return void say("File tools are off for this model (ALLOW_CLOUD_FILES=off): files are not added.");
   if (!s) return void say("Open a session first, then drop files into its workspace.");
   if (s.uploading) return void say("Wait for the current upload to finish.");
   say("");
@@ -819,11 +809,47 @@ if (Number.isFinite(savedWidth) && savedWidth > 0) setChatWidth(savedWidth, fals
 
 // ---- the new-session dialog
 const dialog = $("new-dialog");
+// The models the host offers, as it listed them when the dialog opened; the one picked in the dialog starts the session and stays with it.
+let modelList = [];
+function showModelNote() {
+  const m = modelList[Number($("new-model").value)];
+  const parts = [];
+  if (m) parts.push(m.local ? "Runs on this machine: nothing leaves it." : `Not on this machine: your questions and the files it reads are sent to ${m.where}.`);
+  $("new-model-note").textContent = parts.join(" ");
+}
+$("new-model").addEventListener("change", showModelNote);
+async function loadModels() {
+  const sel = $("new-model");
+  sel.replaceChildren();
+  modelList = []; // a failed request must not leave the last list behind: what the select shows is what start() uses
+  sel.disabled = true;
+  $("new-model-note").textContent = "";
+  const cat = await api("GET", "/api/models");
+  modelList = cat.models;
+  modelList.forEach((m, i) => {
+    const o = el("option", "", `${m.label} (${m.where})`);
+    o.value = String(i);
+    sel.append(o);
+  });
+  const d = cat.default ? modelList.findIndex((m) => m.provider === cat.default.provider && m.model === cat.default.model) : -1;
+  if (d >= 0) sel.value = String(d);
+  sel.disabled = modelList.length === 0;
+  showModelNote();
+  const problems = [...cat.notes];
+  if (modelList.length === 0) problems.push("No model is available. Start Ollama, or add a key for a remote model to .env.");
+  $("new-models-problem").textContent = problems.join(" ");
+}
 $("new-session").addEventListener("click", async () => {
   $("new-error").textContent = "";
   $("new-name").value = "";
+  $("new-models-problem").textContent = "";
   const list = $("workspace-list");
   list.replaceChildren();
+  try {
+    await loadModels();
+  } catch (err) {
+    $("new-models-problem").textContent = err.message; // the workspaces below still load
+  }
   try {
     const { workspaces } = await api("GET", "/api/workspaces");
     const open = new Set([...sessions.values()].map((s) => s.workspace));
@@ -831,7 +857,7 @@ $("new-session").addEventListener("click", async () => {
       const li = el("li");
       const b = el("button", "", open.has(name) ? `${name} (open)` : name);
       b.type = "button";
-      b.disabled = open.has(name);
+      b.disabled = open.has(name) || modelList.length === 0;
       b.addEventListener("click", () => start(name, false));
       li.append(b);
       list.append(li);
@@ -844,8 +870,11 @@ $("new-session").addEventListener("click", async () => {
 $("new-cancel").addEventListener("click", () => dialog.close());
 $("new-create").addEventListener("click", () => start($("new-name").value.trim(), true));
 async function start(name, create) {
+  const value = $("new-model").value;
+  const m = value === "" ? undefined : modelList[Number(value)];
+  if (!m) return void ($("new-error").textContent = "Pick a model first.");
   try {
-    const info = await api("POST", "/api/sessions", { workspace: name, create });
+    const info = await api("POST", "/api/sessions", { workspace: name, create, provider: m.provider, model: m.model });
     dialog.close();
     await adopt(info);
   } catch (err) {
@@ -856,11 +885,10 @@ async function start(name, create) {
 // ---- start: pick up the sessions the host still has (after a reload within the grace time; the chat is blank)
 (async () => {
   if (!TOKEN) return say("Open the address the host printed (it carries the token after the # sign).");
-  await loadInfo();
   try {
     const { sessions: open } = await api("GET", "/api/sessions");
     for (const o of open) {
-      const s = { id: o.id, workspace: o.workspace, info: { model: o.model, modelIsLocal: o.modelIsLocal }, turns: [], usage: undefined, files: undefined, open: false, busy: o.busy, selected: undefined, abort: undefined };
+      const s = { id: o.id, workspace: o.workspace, info: { provider: o.provider, model: o.model, modelIsLocal: o.modelIsLocal }, turns: [], usage: undefined, files: undefined, open: false, busy: o.busy, selected: undefined, abort: undefined };
       sessions.set(s.id, s);
       connect(s);
     }

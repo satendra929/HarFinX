@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import * as pi from "@earendil-works/pi-ai";
-import { configFrom } from "../../src/config.ts";
+import { configFrom, modelOf } from "../../src/config.ts";
 import { createHost } from "../../src/ui/http.ts";
 import { sessionFactory } from "../../src/ui/factory.ts";
 import { makePdf } from "../fixtures/makePdf.ts";
@@ -53,11 +53,16 @@ test("a question through the real harness: events over SSE, the audit file in ou
   const written: string[] = [];
   const realWrite = process.stdout.write.bind(process.stdout);
   const logs: string[] = [];
+  const chosen: string[][] = []; // the provider and model each session was built for
   const host = createHost({
     sessionFactory: sessionFactory(configFrom({ AUDIT_DIR: auditDir }), {
       log: (m) => logs.push(m),
-      modelFor: () => ({ model: faux.getModel(), streamFn: (m: any, c: any, o: any) => models.streamSimple(m, c, o) }),
+      modelFor: (cfg) => {
+        chosen.push([cfg.provider, modelOf(cfg)]);
+        return { model: faux.getModel(), streamFn: (m: any, c: any, o: any) => models.streamSimple(m, c, o) };
+      },
     }),
+    models: async () => ({ models: [{ provider: "bedrock", model: "us.test-1", label: "us.test-1", where: "Amazon Bedrock", local: false }], default: null, notes: [] }),
     workspacesRoot: root,
     token: TOKEN,
     webDir,
@@ -69,8 +74,14 @@ test("a question through the real harness: events over SSE, the audit file in ou
   try {
     const opened = await request(port, "POST", "/api/sessions", { workspace: "Filings", create: false });
     assert.equal(opened.status, 201, JSON.stringify(opened.json));
-    assert.deepEqual({ ...opened.json, id: "x", model: "x" }, { id: "x", workspace: "Filings", model: "x", provider: "ollama", modelIsLocal: true, filesEnabled: true });
+    assert.deepEqual({ ...opened.json, id: "x", model: "x" }, { id: "x", workspace: "Filings", model: "x", provider: "ollama", modelIsLocal: true });
     const id = opened.json.id as string;
+    // a second session on a model the page chose: the real createSession is built for that model, and its facts say it is remote
+    const other = await request(port, "POST", "/api/sessions", { workspace: "Other", create: true, provider: "bedrock", model: "us.test-1" });
+    assert.equal(other.status, 201, JSON.stringify(other.json));
+    assert.equal(other.json.provider, "bedrock");
+    assert.equal(other.json.modelIsLocal, false);
+    assert.deepEqual(chosen, [["ollama", "gemma4:12b"], ["bedrock", "us.test-1"]]);
 
     assert.deepEqual((await request(port, "GET", `/api/sessions/${id}/files`)).json.files.map((f: any) => f.path), ["a.pdf"]);
 
@@ -118,8 +129,10 @@ test("a question through the real harness: events over SSE, the audit file in ou
 
     assert.equal((await request(port, "DELETE", `/api/sessions/${id}`)).status, 204);
     const files = fs.readdirSync(auditDir);
-    assert.equal(files.length, 1); // the audit log is in our folder
-    const audit = fs.readFileSync(path.join(auditDir, files[0]), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(files.length, 2); // one audit log per session, both in our folder
+    const mine = files.filter((f) => f.includes(id));
+    assert.equal(mine.length, 1);
+    const audit = fs.readFileSync(path.join(auditDir, mine[0]), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     assert.equal(audit.at(-1).type, "session_end");
     assert.ok(audit.some((a: any) => a.type === "tool_end" && !a.isError)); // the PDF was read through the worker
     assert.equal((await request(port, "POST", "/api/sessions", { workspace: "Filings", create: false })).status, 201); // the folder is free again

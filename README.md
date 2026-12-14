@@ -51,7 +51,7 @@ In chat:
 | Command | What it does |
 |---|---|
 | `/files` | List the workspace and the filing each PDF is |
-| `/model` | List or switch the model (`gemma`, `qwen` or any Ollama tag) |
+| `/model` | List the models you can use, local and remote, or switch to another Ollama model (a number, a name such as `gemma`, or `provider/model`). Any other model needs a new chat with `--model` |
 | `/usage` | Tokens used (input and output), context window, limits |
 | `/context` | How much of the earlier conversation the model sees |
 | `/formulas`, `/skills`, `/facts` | What the calculator, skills and saved facts have loaded |
@@ -60,7 +60,7 @@ In chat:
 
 ## The web page
 
-`npm run ui` (the same as `npm start -- --ui`) prints an address to open in your browser. The page runs on `127.0.0.1` only, and the address carries a one-off token (`UI_PORT` in `.env` changes the port). It lists every workspace under `workspaces/`: pick or name one, drop your PDFs on it, and ask. The answer is formatted, with its figure marks linked to the citations at the right, and "View page" draws the cited PDF page. Settings are the same as in the chat. If your `.env` selects a remote model, the page says so in its top bar, and the files you ask about are sent to that provider.
+`npm run ui` (the same as `npm start -- --ui`) prints an address to open in your browser. The page runs on `127.0.0.1` only, and the address carries a one-off token (`UI_PORT` in `.env` changes the port). When you open a session you pick the model, from every model you can use: the models installed in Ollama, plus a remote model whenever its key is set in `.env`. The model stays with the session. The page lists every workspace under `workspaces/`: pick or name one, drop your PDFs on it, and ask. The answer is formatted, with its figure marks linked to the citations at the right, and "View page" draws the cited PDF page. Settings are the same as in the chat. When a session runs on a remote model, the page says so in its top bar, and your questions and the files it reads are sent to that provider.
 
 ## How answers are checked
 
@@ -72,8 +72,8 @@ In chat:
 
 Settings live in `.env`, and `.env.example` explains every option. The ones you are most likely to change:
 
-- `OLLAMA_MODEL` (or `--model` on the command line): the local model.
-- `PROVIDER`: `ollama` (default), `anthropic` or `bedrock`.
+- `OLLAMA_MODEL`: the local model. `--model <name>` on the command line picks the model for one run from every model you can use: a short name (`gemma`, `qwen`), an Ollama tag, or `provider/model`, for example `npm start -- --model bedrock/us.amazon.ergo-1.0`.
+- `PROVIDER`: `ollama` (default), `anthropic` or `bedrock`. The model backend of the terminal chat, and the one the web page preselects; the page can start a session on any model you can use.
 - `FACTS=ask|auto`: keep cited figures and your `/remember` notes for later chats. They are stored in `.harfinx/` inside the workspace.
 - `SKILLS_DIR`: a folder of your own procedures, written as Markdown in the open Agent Skills format. Skills hold instructions only and cannot change a safety rule.
 - `TOKEN_LIMIT_QUESTION`, `TOKEN_LIMIT_SESSION`: caps on token use (off by default).
@@ -81,7 +81,7 @@ Settings live in `.env`, and `.env.example` explains every option. The ones you 
 ## Privacy
 
 - **With Ollama, everything stays on your machine.** No attribution headers are sent.
-- **With a remote model**, your prompts leave your machine, and so do the workspace files the model reads. The harness says so when it starts. Put only files you mean to share in the workspace, or set `ALLOW_CLOUD_FILES=off` to turn the file tools off. Remote models are less tested than local ones.
+- **With a remote model**, your prompts leave your machine, and so do the workspace files the model reads. The harness says so when it starts. Put only files you mean to share in the workspace. Remote models are less tested than local ones.
 - **The audit log** (`audit/`) holds your questions, answers and what was read, so treat it like your data.
 
 ## More

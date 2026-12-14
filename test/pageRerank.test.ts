@@ -287,7 +287,6 @@ function engineRig(pageRerank?: PageScoring) {
     streamFn: (m, c, o) => models.streamSimple(m, c, o),
     workspace: ws,
     audit: { write: (type, data) => void audit.push({ type, data: (data ?? {}) as Record<string, any> }) },
-    filesEnabled: true,
     features: { calcShape: "expr", readMinPages: 0 },
     context: parseContextConfig({}),
     docs: store(),

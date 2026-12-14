@@ -48,7 +48,7 @@ interface Rig {
   out: string[];
   text: () => string;
 }
-function rig(opts: { skills?: SkillCatalog; filesEnabled?: boolean; pages?: string[]; statementTool?: boolean; chat?: boolean } = {}): Rig {
+function rig(opts: { skills?: SkillCatalog; pages?: string[]; statementTool?: boolean; chat?: boolean } = {}): Rig {
   const faux = fauxProvider();
   const models = createModels({ identity: { attribution: null } });
   models.setProvider(faux.provider);
@@ -63,7 +63,6 @@ function rig(opts: { skills?: SkillCatalog; filesEnabled?: boolean; pages?: stri
     streamFn: (m, c, o) => models.streamSimple(m, c, o),
     workspace: ws,
     audit: { write: (type, data) => void audit.push({ type, data: (data ?? {}) as Record<string, any> }) },
-    filesEnabled: opts.filesEnabled ?? true,
     features: { calcShape: "expr", readMinPages: 0, statementTool: opts.statementTool },
     context: parseContextConfig({}),
     docs: createDocStore(ws, async (): Promise<ParsedPdf> => ({ pages: opts.pages ?? [PAGE] })),
@@ -119,15 +118,6 @@ test("skills on: the tool, the catalog and every hash are in the session_start r
   assert.equal(s.skills.rejected.length, 0);
   assert.equal(find(r, "session_start").length, 1);
   assert.equal(r.audit[0].type, "session_start"); // still the first record
-});
-
-test("skills follow the file-tools gate: with file access off there is no tool, no sentence and the listing says so", () => {
-  const r = rig({ skills: fixture(), filesEnabled: false });
-  assert.ok(!start(r).tools.includes("read_skill"));
-  assert.equal(start(r).systemPrompt, SYSTEM_PROMPT);
-  assert.equal(start(r).skills.offered, false);
-  r.engine.skillsCommand();
-  assert.match(r.text(), /Not offered to the model/);
 });
 
 // ---- a skill in use ------------------------------------------------------------------------------------

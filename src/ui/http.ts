@@ -10,19 +10,14 @@ import { createSessions, type SessionFactory, type Stream } from "./sessions.ts"
 import { drain, saveUpload } from "./upload.ts";
 import { findPdf, sendPdf, vendorTable } from "./preview.ts";
 import { DEFAULT_BYTES_MAX_BYTES, openWorkspace } from "../workspace.ts";
-
-/** What the page is told before any session opens: where the model runs and whether files are read. */
-export interface HostInfo {
-  provider?: string;
-  model?: string;
-  modelIsLocal?: boolean;
-  filesEnabled?: boolean;
-}
+import type { ModelChoice } from "../config.ts";
+import type { ModelCatalog } from "../modelCatalog.ts";
 
 export interface HostOptions {
   sessionFactory: SessionFactory;
   workspacesRoot: string;
-  info?: HostInfo;
+  /** The models a session may start on (src/modelCatalog.ts), listed for the page and checked when a session opens. */
+  models?: () => Promise<ModelCatalog>;
   token: string;
   /** The folder holding the page files (index.html, app.js, markdown.js, preview.js, style.css). */
   webDir: string;
@@ -84,16 +79,25 @@ export function createHost(o: HostOptions) {
     res.end(text);
   };
 
+  /** The model a page asked for, only if it is in the list as it stands now; nothing from the request reaches the settings otherwise. */
+  async function modelChoice(provider: unknown, model: unknown): Promise<ModelChoice | undefined> {
+    if (provider === undefined && model === undefined) return undefined; // the settings' own model
+    if (typeof provider !== "string" || typeof model !== "string" || !o.models) throw new HttpError(400, "Pick a model from the list.");
+    const hit = (await o.models()).models.find((m) => m.provider === provider && m.model === model);
+    if (!hit) throw new HttpError(400, "That model is not available. Pick one from the list.");
+    return { provider: hit.provider, model: hit.model };
+  }
+
   async function api(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
     const parts = url.pathname.split("/").filter(Boolean); // ["api", ...]
     const method = req.method ?? "GET";
     if (parts[1] === "workspaces" && parts.length === 2 && method === "GET") return send(res, 200, { workspaces: workspaces.list() });
-    if (parts[1] === "info" && parts.length === 2 && method === "GET") return send(res, 200, o.info ?? {});
+    if (parts[1] === "models" && parts.length === 2 && method === "GET") return send(res, 200, o.models ? await o.models() : { models: [], default: null, notes: [] });
     if (parts[1] !== "sessions") throw new HttpError(404, "Not found.");
     if (parts.length === 2 && method === "GET") return send(res, 200, { sessions: sessions.list() });
     if (parts.length === 2 && method === "POST") {
       const body = await readJson(req);
-      return send(res, 201, sessions.open(body.workspace, body.create === true));
+      return send(res, 201, sessions.open(body.workspace, body.create === true, await modelChoice(body.provider, body.model)));
     }
     const id = parts[2] ?? "";
     const action = parts[3];
@@ -112,7 +116,6 @@ export function createHost(o: HostOptions) {
     }
     if (action === "files" && parts.length === 4 && method === "GET") return send(res, 200, listOf(sessions.workspaceDir(id)));
     if (action === "files" && parts.length === 4 && method === "POST") {
-      if (o.info?.filesEnabled === false) throw new HttpError(403, "File tools are off for this model (ALLOW_CLOUD_FILES=off): no file is read, so files are not added.");
       const max = o.maxUploadBytes ?? DEFAULT_BYTES_MAX_BYTES;
       try {
         const saved = await saveUpload(req, sessions.workspaceDir(id), url.searchParams.get("name"), { max });

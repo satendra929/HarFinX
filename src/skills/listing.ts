@@ -3,8 +3,8 @@
 import { oneLine } from "../feedback.ts";
 import type { SkillCatalog } from "./catalog.ts";
 
-/** The lines of /skills. `active` is false when skills were found but are not offered to the model (file access is off: ALLOW_CLOUD_FILES=off with a model that is not on this machine). */
-export function skillsListing(catalog: SkillCatalog, active: boolean): string[] {
+/** The lines of /skills. */
+export function skillsListing(catalog: SkillCatalog): string[] {
   const out: string[] = [];
   if (!catalog.dir) {
     out.push(catalog.notes.length ? oneLine(catalog.notes[0], 200) : "No skills folder is in use (SKILLS_DIR=off or the folder does not exist).");
@@ -12,7 +12,6 @@ export function skillsListing(catalog: SkillCatalog, active: boolean): string[] 
   }
   out.push(`Skills folder: ${oneLine(catalog.dir, 120)}`);
   for (const n of catalog.notes) out.push(oneLine(n, 200));
-  if (!active && catalog.skills.length) out.push("Not offered to the model: file access is off for it, and skills follow the same rule.");
   if (!catalog.skills.length && !catalog.rejected.length) out.push("The folder holds no skills.");
   for (const s of catalog.skills) {
     const l = s.lint;
@@ -26,13 +25,12 @@ export function skillsListing(catalog: SkillCatalog, active: boolean): string[] 
 }
 
 /** One line for the start-up banner, or undefined when there is nothing to say. */
-export function skillsBanner(catalog: SkillCatalog, active: boolean): string | undefined {
+export function skillsBanner(catalog: SkillCatalog): string | undefined {
   if (!catalog.dir && !catalog.notes.length) return undefined;
   if (!catalog.dir) return oneLine(catalog.notes[0], 200);
   if (!catalog.skills.length && !catalog.rejected.length) return undefined;
   const names = catalog.skills.map((s) => oneLine(s.name, 40)).join(", ");
   const parts = [`Skills: ${catalog.skills.length} loaded${names ? ` (${names})` : ""}`];
   if (catalog.rejected.length) parts.push(`${catalog.rejected.length} not loaded`);
-  if (!active && catalog.skills.length) parts.push("not offered to this model");
   return parts.join("; ") + ". /skills shows the details.";
 }

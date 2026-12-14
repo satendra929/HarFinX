@@ -5,14 +5,15 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import type { Config } from "../config.ts";
+import { modelOf, type Config } from "../config.ts";
 import { checkWorkspacesRoot, PROJECT_ROOT } from "../workspace.ts";
-import { legacyWorkspaceHint, modelLine, runtimeOf, sessionBanner } from "../startup.ts";
+import { availableModels } from "../modelCatalog.ts";
+import { legacyWorkspaceHint, sessionBanner } from "../startup.ts";
 import { createHost } from "./http.ts";
 import { sessionFactory } from "./factory.ts";
 
 /** The facts of a session that the chat prints at its start; the page's host terminal prints them when a session opens. */
-const PER_SESSION = new Set(["workspace", "audit", "skills", "formulas", "facts"]);
+const PER_SESSION = new Set(["model", "workspace", "audit", "skills", "formulas", "facts"]);
 
 export async function startUi(cfg: Config): Promise<void> {
   const log = (message: string) => console.error(message);
@@ -29,19 +30,18 @@ export async function startUi(cfg: Config): Promise<void> {
   const viewerDir = path.join(PROJECT_ROOT, "node_modules", "pdfjs-dist");
   if (!fs.existsSync(path.join(viewerDir, "build", "pdf.min.mjs"))) throw new Error("The PDF viewer (pdfjs-dist) is not installed. Run npm install.");
 
-  const run = runtimeOf(cfg);
   const token = crypto.randomBytes(24).toString("hex"); // per launch; the page learns it from the address fragment, which never reaches the server
   const host = createHost({
     sessionFactory: sessionFactory(cfg, {
       log,
-      onOpen: (session) => {
-        for (const l of sessionBanner({ cfg, modelId: session.engine.modelId(), info: session.info, workspaceRoot: session.workspaceRoot, auditPath: session.auditPath })) {
+      onOpen: (session, sessionCfg) => {
+        for (const l of sessionBanner({ cfg: sessionCfg, modelId: session.engine.modelId(), info: session.info, workspaceRoot: session.workspaceRoot, auditPath: session.auditPath })) {
           if (PER_SESSION.has(l.kind)) log(l.text);
         }
       },
     }),
     workspacesRoot,
-    info: run,
+    models: () => availableModels(cfg),
     token,
     webDir: path.join(here, "page"),
     vendorDir: viewerDir,
@@ -51,8 +51,7 @@ export async function startUi(cfg: Config): Promise<void> {
   const { port } = await host.start(cfg.uiPort);
 
   console.log(`HarFinX web page is running. Open this address in your browser:\n\n  http://127.0.0.1:${port}/#${token}\n`);
-  console.log(`${run.modelIsLocal ? "" : "NOTE: "}${modelLine(cfg, run.modelIsLocal)}`);
-  console.log(`Model:      ${run.provider}/${run.model}`);
+  console.log(`Model:      chosen in the page when a session opens (default ${cfg.provider}/${modelOf(cfg)}). A model that is not on this machine is marked as such there.`);
   console.log(`Workspaces: ${workspacesRoot}\nAudit logs: ${path.resolve(PROJECT_ROOT, cfg.auditDir)}\nStop with Ctrl+C: open sessions are closed first.`);
   const hint = legacyWorkspaceHint(cfg);
   if (hint) console.log(hint);

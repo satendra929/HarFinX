@@ -49,7 +49,6 @@ interface RigOptions {
   statementTool?: boolean;
   fileListFirst?: boolean;
   workspace?: Workspace;
-  filesEnabled?: boolean;
   chat?: boolean;
   /** The scripted model's context window and output cap (tokens). */
   window?: number;
@@ -101,7 +100,6 @@ function rig(opts: RigOptions = {}): Rig {
         opts.onAudit?.(type);
       },
     },
-    filesEnabled: opts.filesEnabled ?? true,
     // Left undefined, a switch takes the settings' default; the read check and the refusal are off unless a test asks for them.
     features: {
       calcShape: "expr",
@@ -376,11 +374,6 @@ test("the file list in the first message says which filing each PDF is; the audi
   assert.match(shown, /\[2 files in the workspace\]/);
   assert.match(shown, /a\.pdf {2}\(4 B\) {2}— {2}ACME CORP · 10-K · FY ended January 28, 2023/);
   assert.deepEqual(find(r, "files_command").map((a) => a.data), [{ count: 2, identified: 1 }]);
-
-  const off = rig({ filesEnabled: false });
-  await off.engine.filesCommand();
-  assert.match(off.text(), /File access is off/);
-  assert.equal(find(off, "files_command").length, 0);
 });
 
 test("Ctrl+C while the covers are being read stops the question before the model is asked; the next question still carries the list", async () => {
@@ -546,15 +539,14 @@ test("a spent file-reading budget refuses further reads (soft stop) and the answ
   assert.equal(find(r, "run_end")[0].data.outcome, "ok");
 });
 
-test("without file access there is no file tool and no file list", async () => {
-  const r = rig({ filesEnabled: false });
+test("session_start records the tools and the model's sampling settings", async () => {
+  const r = rig();
   r.faux.setResponses([fauxAssistantMessage("Hello.")]);
   await r.engine.ask("hi");
   const start = find(r, "session_start")[0].data;
-  assert.deepEqual(start.tools, ["calculate"]);
-  assert.equal(start.filesEnabled, false);
+  assert.ok(start.tools.includes("calculate") && start.tools.includes("list_files") && start.tools.includes("read_page"));
+  assert.equal("filesEnabled" in start, false);
   assert.equal(start.sampling, null); // the scripted model has no sampling settings: the model's own defaults
-  assert.equal(find(r, "file_listing").length, 0);
 });
 
 test("a reply with thinking shows a thinking line on its own line and records the thinking size", async () => {
@@ -1302,17 +1294,17 @@ test("a formula from formulas.json is called, cited with its whole expression an
   assert.deepEqual(start.features, { calcShape: "expr", calcDisplay: "readable", calcRefuse: true, ratioGuidance: false, emptyReplyNudge: true, fileListFirst: true, statementTool: false, figureFallback: "redact", readMinPages: 0, readSearchFirst: false, tokenLimitQuestion: 0, tokenLimitSession: 0 });
 });
 
-test("features: one set of defaults (the settings'); a switch left out takes its default; those needing file access or the read check are off without them", async () => {
-  const bare = createEngine({ provider: "ollama", model: fauxProvider().getModel(), modelId: "fake", reasoning: reasoningProfile("ollama", undefined, "fake"), streamFn: () => { throw new Error("not asked"); }, workspace: ws, audit: { write: () => {} }, filesEnabled: true, context: parseContextConfig({}), chat: false, links: false });
+test("features: one set of defaults (the settings'); a switch left out takes its default; the read search needs the read check", async () => {
+  const bare = createEngine({ provider: "ollama", model: fauxProvider().getModel(), modelId: "fake", reasoning: reasoningProfile("ollama", undefined, "fake"), streamFn: () => { throw new Error("not asked"); }, workspace: ws, audit: { write: () => {} }, context: parseContextConfig({}), chat: false, links: false });
   assert.ok(bare.agent.state.tools.some((t) => t.name === "calculate"));
   const seen: Record<string, any>[] = [];
-  const mk = (features: Record<string, unknown>, filesEnabled = true) =>
-    createEngine({ provider: "ollama", model: fauxProvider().getModel(), modelId: "fake", reasoning: reasoningProfile("ollama", undefined, "fake"), streamFn: () => { throw new Error("not asked"); }, workspace: ws, audit: { write: (type, data) => void (type === "session_start" && seen.push(data as any)) }, filesEnabled, features, context: parseContextConfig({}), chat: false, links: false });
+  const mk = (features: Record<string, unknown>) =>
+    createEngine({ provider: "ollama", model: fauxProvider().getModel(), modelId: "fake", reasoning: reasoningProfile("ollama", undefined, "fake"), streamFn: () => { throw new Error("not asked"); }, workspace: ws, audit: { write: (type, data) => void (type === "session_start" && seen.push(data as any)) }, features, context: parseContextConfig({}), chat: false, links: false });
   mk({});
   assert.deepEqual(seen[0].features, DEFAULT_FEATURES); // the CLI's defaults: READ_MIN_PAGES 3, the refusal on
   assert.equal(DEFAULT_FEATURES.readMinPages, 3);
-  mk({ statementTool: true, fileListFirst: true, readSearchFirst: true, readMinPages: 0 }, false);
-  assert.deepEqual([seen[1].features.statementTool, seen[1].features.fileListFirst, seen[1].features.readSearchFirst], [false, false, false]);
+  mk({ statementTool: true, fileListFirst: true, readSearchFirst: true, readMinPages: 0 });
+  assert.deepEqual([seen[1].features.statementTool, seen[1].features.fileListFirst, seen[1].features.readSearchFirst], [true, true, false]);
 });
 
 // Token usage (src/usage.ts): totals, the line under an answer, and the limits.

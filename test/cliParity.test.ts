@@ -48,6 +48,8 @@ before(async () => {
         res.writeHead(200, { "content-type": "text/event-stream" });
         for (const line of reply(JSON.parse(raw))) res.write(line);
         res.end();
+      } else if (req.method === "GET" && req.url?.endsWith("/api/tags")) {
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ models: [{ name: "gemma4:12b" }, { name: "other:1" }] })); // the installed models (/model, --model)
       } else {
         res.writeHead(404).end(); // /api/ps: no context check
       }
@@ -87,6 +89,10 @@ function pinnedEnv(): NodeJS.ProcessEnv {
     AUDIT_DIR: path.join(base, "audit"),
     SKILLS_DIR: "off",
     FORCE_COLOR: "0",
+    // The remote keys are pinned to obvious fakes for every run: an unset or empty key would fall through to the project's .env, which may
+    // hold a real one. No test asks a question on a remote model, and with these values none could reach a real provider.
+    AWS_BEARER_TOKEN_BEDROCK: "test-key-not-real",
+    ANTHROPIC_API_KEY: "sk-ant-api03-test-not-real",
   };
 }
 
@@ -97,9 +103,9 @@ interface Run {
 }
 
 /** Runs the CLI; in chat mode each input line is sent only after the prompt asks for it (readline drops lines sent early). */
-function runCli(args: string[], lines: string[] = []): Promise<Run> {
+function runCli(args: string[], lines: string[] = [], extraEnv: NodeJS.ProcessEnv = {}): Promise<Run> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["--import", "tsx", "src/cli.ts", ...args], { cwd: ROOT, env: pinnedEnv(), stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, ["--import", "tsx", "src/cli.ts", ...args], { cwd: ROOT, env: { ...pinnedEnv(), ...extraEnv }, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let prompts = 0;
@@ -162,4 +168,40 @@ test("CLI parity: a chat (question, /context, /new, a second question, exit) pri
 // /usage in chat: it once stopped the chat (its record used `session`, a reserved audit key). Golden taken after the fix.
 test("CLI parity: /usage in a chat prints the tallies and the chat goes on", { skip: skipReason }, async () => {
   check("chat-usage", await runCli([], [QUESTION, "/usage", "exit"]));
+});
+
+// Models: the terminal offers the same models as the page, local or remote. Not golden files: these look for lines, not whole outputs.
+// The remote keys are fakes (pinnedEnv) and no question is asked on a remote model.
+
+test("CLI models: --model takes any available model, by short name, tag or provider/model", async () => {
+  const other = await runCli(["--model", "other:1"], ["exit"]);
+  assert.match(other.stdout, /HarFinX chat .ollama\/other:1/);
+  const short = await runCli(["--model=gemma"], ["exit"]);
+  assert.match(short.stdout, /HarFinX chat .ollama\/gemma4:12b/);
+  const remote = await runCli(["--model", "bedrock/us.amazon.ergo-1.0"], ["exit"]);
+  assert.equal(remote.code, 0, remote.stderr);
+  assert.match(remote.stdout, /HarFinX chat .bedrock\/us\.amazon\.ergo-1\.0/);
+  assert.match(remote.stdout, /Model: CLOUD \(Amazon Bedrock/); // where it runs is stated, nothing is blocked
+  assert.match(remote.stdout, /Files the model reads there are sent to the provider/);
+});
+
+test("CLI models: a model that is not available stops the start and names what is", async () => {
+  const run = await runCli(["--model", "nope", QUESTION]);
+  const numbered = await runCli(["--model", "2", QUESTION]); // a list number means nothing on the command line: the order of the list is not fixed
+  assert.notEqual(numbered.code, 0);
+  assert.match(numbered.stderr, /"2" is not one of the models you can use/);
+  assert.notEqual(run.code, 0);
+  assert.match(run.stderr, /"nope" is not one of the models you can use: ollama\/gemma4:12b, ollama\/other:1/);
+});
+
+test("CLI models: /model lists every model with where it runs, switches within the provider, and sends another provider to a new chat", async () => {
+  const run = await runCli([], ["/model", "/model other:1", "/model", "/model bedrock/us.amazon.ergo-1.0", "/model nope", "exit"]);
+  assert.match(run.stdout, /Models you can use:/);
+  assert.match(run.stdout, /1\. gemma4:12b \(gemma\)  \(this machine\)   <- in use/);
+  assert.match(run.stdout, /2\. other:1  \(this machine\)\r?\n/);
+  assert.match(run.stdout, /\d+\. us\.amazon\.ergo-1\.0  \(Amazon Bedrock \(/);
+  assert.match(run.stdout, /Now using other:1\. The conversation continues/);
+  assert.match(run.stdout, /2\. other:1  \(this machine\)   <- in use/); // the second list follows the switch
+  assert.match(run.stdout, /bedrock\/us\.amazon\.ergo-1\.0 runs on Amazon Bedrock .*, and this chat is on ollama\/other:1\. Inside a chat only Ollama models can be switched: start a new chat on it with npm start -- --model bedrock\/us\.amazon\.ergo-1\.0/);
+  assert.match(run.stderr, /"nope" is not one of the models you can use/);
 });

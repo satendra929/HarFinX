@@ -54,7 +54,10 @@
   <dialog id="new-dialog">
     <form method="dialog" id="new-form">
       <h2>New session</h2>
-      <p class="muted">Pick a workspace folder, or name a new one.</p>
+      <label>Model <select id="new-model"></select></label>
+      <p id="new-model-note" class="muted"></p>
+      <p id="new-models-problem" class="error"></p>
+      <p class="muted">Pick a workspace folder, or name a new one. The model stays with the session.</p>
       <ul id="workspace-list"></ul>
       <label>New workspace name <input id="new-name" type="text" maxlength="64" autocomplete="off"></label>
       <p id="new-error" class="error"></p>

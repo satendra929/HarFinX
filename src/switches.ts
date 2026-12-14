@@ -5,7 +5,7 @@
 // A value comes from the environment, else from the project's .env, else the default. Every bad value, and any key in .env that
 // no setting reads, is collected and reported together by done(), so one start names every problem. Pure: no I/O.
 
-export type Source = "environment" | ".env" | "default" | "command line";
+export type Source = "environment" | ".env" | "default" | "command line" | "session choice";
 /** experiment: a feature being tried (off by default); rollback: a switch back to the old behaviour; setting: a lasting choice. */
 export type Category = "experiment" | "rollback" | "setting";
 
@@ -24,6 +24,11 @@ interface Options {
   /** How the value is shown and logged (a URL without its user and password). */
   show?: (value: string) => string;
 }
+
+/** Settings that no longer exist, with what to do about them: a name found in .env gets this message instead of the general one. */
+export const RETIRED_SETTINGS: Readonly<Record<string, string>> = {
+  ALLOW_CLOUD_FILES: "was removed: file tools now work with every model, local or remote, and the start says where the model runs.",
+};
 
 const PLAIN_NUMBER = /^\d+(?:\.\d+)?$/;
 const list = (values: readonly string[]) => values.map((v) => `"${v}"`).join(values.length > 2 ? ", " : " or ").replace(/, ("[^"]*")$/, " or $1");
@@ -86,7 +91,7 @@ export class SettingsReader {
     return !!this.env[name] || !!this.dotenv[name];
   }
 
-  /** A value given on the command line (--model) wins over what was read: the record says so. */
+  /** A value given on the command line (--workspace) wins over what was read: the record says so. */
   override(name: string, shown: string): void {
     const s = this.settings.find((x) => x.name === name);
     if (s) Object.assign(s, { shown, source: "command line" as const });
@@ -95,7 +100,7 @@ export class SettingsReader {
   /** Throws one error naming every bad value and every key in .env that nothing read. */
   done(): void {
     const unknown = Object.keys(this.dotenv).filter((k) => !this.names.has(k));
-    const all = [...this.errors, ...unknown.map((k) => `${k} in .env is not a HarFinX setting (see .env.example for the settings).`)];
+    const all = [...this.errors, ...unknown.map((k) => (k in RETIRED_SETTINGS ? `${k} in .env ${RETIRED_SETTINGS[k]} Delete that line from .env.` : `${k} in .env is not a HarFinX setting (see .env.example for the settings).`))];
     if (all.length === 1) throw new Error(all[0]);
     if (all.length > 1) throw new Error(`${all.length} settings are wrong:\n  ${all.join("\n  ")}`);
   }

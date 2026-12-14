@@ -20,7 +20,7 @@ test("nothing in src/ outside src/ui/ depends on the page, except the entry that
 });
 
 test("src/ui/ imports only its own files and a short list of harness modules", () => {
-  const allowed = new Set(["../config.ts", "../session.ts", "../workspace.ts", "../startup.ts"]);
+  const allowed = new Set(["../config.ts", "../session.ts", "../workspace.ts", "../startup.ts", "../modelCatalog.ts"]);
   for (const f of tsFiles(path.join(SRC, "ui"))) {
     for (const s of specifiers(f).filter((x) => x.startsWith("."))) {
       if (s.startsWith("./")) continue;

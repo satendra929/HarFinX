@@ -53,7 +53,6 @@ function rig(ws: Workspace, mode: FactsMode | "off", pages = [COVER, PAGE], extr
     streamFn: (m, c, o) => models.streamSimple(m, c, o),
     workspace: ws,
     audit: { write: (type, data) => void audit.push({ type, data: (data ?? {}) as Record<string, any> }) },
-    filesEnabled: true,
     context: parseContextConfig({}),
     docs: createDocStore(ws, async () => ({ pages })),
     chat: true,
@@ -311,10 +310,6 @@ test("FACTS off: no tool, no prompt sentence, no session field, nothing read or 
   r.engine.rememberCommand("a note");
   assert.equal(r.text().match(/Saved facts are off/g)?.length, 2);
   assert.equal(FactStore.open(ws.root).notes().length, 0);
-  // without file access the facts are off whatever the switch says
-  const noFiles = rig(ws, "auto", undefined, { filesEnabled: false });
-  assert.ok(!start(noFiles).tools.includes("recall"));
-  assert.equal("facts" in start(noFiles), false);
 });
 
 test("a save that fails is said and logged; the answer stands", async () => {

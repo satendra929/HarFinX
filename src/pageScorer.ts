@@ -1,7 +1,7 @@
 // The page scorer (PAGE_RERANK=on): one small request per page to the local Ollama server's native chat route, asking the chat
 // model itself for a one-word answer and reading P(yes) from the first token's log-probabilities. The only I/O of the re-rank.
 //
-// - Local only: the server must be on this machine (same test as for the file tools). No redirects.
+// - Local only: the server must be on this machine. No redirects.
 // - No `num_ctx` is sent: the server uses the window it loaded, so a scoring call never forces a model reload (the main model
 //   talks over the OpenAI-compatible route and never sends one either).
 // - Thinking is switched off with the family's own field from src/reasoning.ts (`scoringOff`); a model family without it is not

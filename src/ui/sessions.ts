@@ -4,16 +4,18 @@
 // and end, and a session is whatever the factory returns (the harness's Session in production, a fake in tests).
 import { HttpError } from "./security.ts";
 import { fold } from "../workspace.ts";
+import type { ModelChoice } from "../config.ts";
 import type { Workspaces } from "./workspaces.ts";
 
 /** What the host uses of a harness Session. */
 export interface HostSession {
   readonly id: string;
-  readonly info: { provider: string; modelIsLocal: boolean; filesEnabled: boolean };
+  readonly info: { provider: string; modelIsLocal: boolean };
   readonly engine: { ask(text: string): Promise<boolean>; stop(): boolean; readonly busy: boolean; modelId(): string };
   close(): Promise<void>;
 }
-export type SessionFactory = (args: { workspaceDir: string; onEvent: (event: unknown) => void }) => HostSession;
+/** `model` is the person's choice; left out, the session runs on the settings' own model. */
+export type SessionFactory = (args: { workspaceDir: string; model?: ModelChoice; onEvent: (event: unknown) => void }) => HostSession;
 
 /** One attached page. `dead` streams are skipped; `end` closes the response. */
 export interface Stream {
@@ -54,7 +56,6 @@ export interface OpenedSession {
   model: string;
   provider: string;
   modelIsLocal: boolean;
-  filesEnabled: boolean;
 }
 
 export function createSessions(o: SessionsOptions) {
@@ -101,10 +102,10 @@ export function createSessions(o: SessionsOptions) {
     e.timer.unref?.();
   }
 
-  const describe = (e: Entry): OpenedSession => ({ id: e.session.id, workspace: e.workspace, model: e.session.engine.modelId(), provider: e.session.info.provider, modelIsLocal: e.session.info.modelIsLocal, filesEnabled: e.session.info.filesEnabled });
+  const describe = (e: Entry): OpenedSession => ({ id: e.session.id, workspace: e.workspace, model: e.session.engine.modelId(), provider: e.session.info.provider, modelIsLocal: e.session.info.modelIsLocal });
 
   return {
-    open(workspaceName: unknown, create: boolean): OpenedSession {
+    open(workspaceName: unknown, create: boolean, model?: ModelChoice): OpenedSession {
       if (byId.size >= max) throw new HttpError(429, `At most ${max} sessions can be open. Close one first.`);
       const { name, dir } = o.workspaces.resolve(workspaceName, create);
       const key = fold(dir);
@@ -123,7 +124,7 @@ export function createSessions(o: SessionsOptions) {
       };
       let session: HostSession;
       try {
-        session = o.factory({ workspaceDir: dir, onEvent });
+        session = o.factory({ workspaceDir: dir, ...(model ? { model } : {}), onEvent });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         throw new HttpError(/already open in session|contains or sits inside/.test(message) ? 409 : 400, message);
