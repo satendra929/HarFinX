@@ -978,7 +978,13 @@ export function createEngine(opts: EngineOptions): Engine {
         if (list.lines.length) {
           record("sources", { marked: refs.order.length, entries: sourcesForAudit(list.sources), calculations: list.calcEntries.map((c) => ({ ref: c.ref, step: c.step.name, inputsFrom: c.inputsFrom })), notListed: list.sources.many.length, moreEntries: list.sources.moreEntries });
           for (const l of list.lines) foot(dim(l));
-          emit(() => ({ type: "references", lines: list.lines.map(plainText) }));
+          emit(() => ({
+            type: "references",
+            lines: list.lines.map(plainText),
+            items: list.items.map((i) => ({ ...i, lines: i.lines.map(plainText) })),
+            notListed: list.notListed.map(plainText),
+            note: plainText(list.note),
+          }));
         }
         if (refs.decisions.length) record("citations", { figures: citationsForAudit(refs.decisions) });
       } catch (err) {

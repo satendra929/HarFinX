@@ -35,13 +35,25 @@ export interface TokenCounts {
 
 export const tokenCounts = (t: Tally): TokenCounts => ({ calls: t.calls, input: t.input, cached: t.cached, output: t.output, reasoning: t.reasoning, cost: t.cost });
 
+/** One citation entry under an answer, with what a host needs to tell it from the other kinds. `lines` are the entry's own printed lines. */
+export type ReferenceItem =
+  /** A figure printed on a page: its file and page, and the matched rows. */
+  | { kind: "page"; ref: number; file: string; page?: number; lines: string[] }
+  /** A figure the calculator made: the formula, and the numbers of the entries its inputs came from. */
+  | { kind: "calculation"; ref: number; inputsFrom: number[]; lines: string[] };
+
 export type EventBody =
   /** A status line while the question works: a tool call, the pages a search listed, "thinking…", "writing…", a guard line. */
   | { type: "progress"; text: string; warn?: true }
   /** Model text that reached the screen. `kind` "answer" is the settled answer (checked, with its marks); "partial" and "reasoning" are text shown because the question ended early. The fixed lines the terminal adds ("withheld", "left out") are not in `text`: `withheld` and `redacted` (sentences left out) say so, and a host words them itself. */
   | { type: "answer"; kind: "answer" | "partial" | "reasoning"; text: string; withheld: boolean; redacted: number }
-  /** The numbered references under an answer, as printed (one string per line). */
-  | { type: "references"; lines: string[] }
+  /**
+   * The numbered references under an answer. `lines` is the whole list as printed (one string per line). The same text comes cut
+   * up: `items` (the citations, in order), `notListed` (lines saying a figure is on too many pages to list, as printed) and `note`
+   * (the fixed closing line, which is about the list and not a citation), so `[...items.flatMap(i => i.lines), ...notListed, note]`
+   * equals `lines`.
+   */
+  | { type: "references"; lines: string[]; items: ReferenceItem[]; notListed: string[]; note: string }
   /** A line printed under the answer: a warning, a limit, "the answer is incomplete", the token line. */
   | { type: "note"; text: string; warn?: true }
   /** After an answer that ended normally: the tokens of the question and (in a chat) of the session, and how full the model's window is after the last call. A limit of 0 is off. */

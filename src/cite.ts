@@ -15,6 +15,7 @@ import { oneLine } from "./feedback.ts";
 import { tokenize } from "./documents/search.ts";
 import { nearestHeader } from "./documents/pages.ts";
 import type { Decision } from "./refs.ts";
+import type { ReferenceItem } from "./events.ts";
 
 /** "param": the days the period covers (period_days), a convention declared on the call: shown as an assumption, never a printed figure. */
 export type OperandHow = "page" | "question" | "calc" | "constant" | "param";
@@ -404,7 +405,12 @@ export function calcEntryLines(e: CalcEntry, ledger: Ledger): string[] {
 // ---- the list under the answer ------------------------------------------------------------------------
 
 export interface CitationList {
+  /** The whole list as printed. The three fields below are the same text cut up, in the same order (see the `references` event). */
   lines: string[];
+  items: ReferenceItem[];
+  notListed: string[];
+  /** The closing line; empty when the list is. */
+  note: string;
   sources: SourcesResult;
   calcEntries: CalcEntry[];
 }
@@ -463,18 +469,17 @@ export function buildCitationList(decisions: readonly Decision[], order: readonl
     const from = r.ok ? r.keys.filter((k) => k !== key).map(numberOf).filter((n): n is number => n !== undefined) : [];
     calcEntries.push({ ref, step, inputsFrom: [...new Set(from)] });
   }
-  const items = [
-    ...sources.entries.map((e) => ({ ref: e.ref, lines: formatEntryLines(e, { link }) })),
-    ...calcEntries.map((c) => ({ ref: c.ref, lines: calcEntryLines(c, ledger) })),
+  const items: ReferenceItem[] = [
+    ...sources.entries.map((e): ReferenceItem => ({ kind: "page", ref: e.ref, file: e.file, ...(e.page !== undefined ? { page: e.page } : {}), lines: formatEntryLines(e, { link }) })),
+    ...calcEntries.map((c): ReferenceItem => ({ kind: "calculation", ref: c.ref, inputsFrom: c.inputsFrom, lines: calcEntryLines(c, ledger) })),
   ].sort((a, b) => a.ref - b.ref);
-  const lines: string[] = [];
-  if (items.length || sources.many.length) {
-    for (const i of items) lines.push(...i.lines);
-    for (const m of sources.many) lines.push(`  ${oneLine(m.figure, 30)} appears on ${m.pages} pages; not listed`);
-    if (sources.moreEntries > 0) lines.push(`  and ${sources.moreEntries} more page${sources.moreEntries === 1 ? "" : "s"}`);
-    lines.push(CLOSING_LINE);
-  }
-  return { lines, sources, calcEntries };
+  const notListed: string[] = [];
+  for (const m of sources.many) notListed.push(`  ${oneLine(m.figure, 30)} appears on ${m.pages} pages; not listed`);
+  if (sources.moreEntries > 0) notListed.push(`  and ${sources.moreEntries} more page${sources.moreEntries === 1 ? "" : "s"}`);
+  const any = items.length > 0 || sources.many.length > 0;
+  const note = any ? CLOSING_LINE : "";
+  const lines = any ? [...items.flatMap((i) => i.lines), ...notListed, note] : [];
+  return { lines, items, notListed: any ? notListed : [], note, sources, calcEntries };
 }
 
 /** A compact record of every figure decision, for the audit log. */

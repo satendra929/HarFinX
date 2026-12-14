@@ -1558,6 +1558,15 @@ test("events: a question is reported in order, as the terminal shows it, without
   const refs = ev[iRefs] as Extract<HarnessEvent, { type: "references" }>;
   assert.match(refs.lines.join("\n"), /\[1\] .*a\.pdf/);
   assert.match(refs.lines.join("\n"), /\[2\]  5\.7% = \(32,765 - 31,009\) \/ 31,009/);
+  // the same list, cut up by kind: a page entry and a calculation, no note among the citations
+  assert.deepEqual(refs.items.map((i) => [i.kind, i.ref]), [["page", 1], ["calculation", 2]]);
+  const pageItem = refs.items[0];
+  assert.ok(pageItem.kind === "page" && pageItem.file === "a.pdf" && pageItem.page === 1);
+  const calcItem = refs.items[1];
+  assert.ok(calcItem.kind === "calculation" && calcItem.inputsFrom.join() === "1");
+  assert.deepEqual(refs.notListed, []);
+  assert.match(refs.note, /^Figures are matched by value on the page/);
+  assert.deepEqual([...refs.items.flatMap((i) => i.lines), ...refs.notListed, refs.note], refs.lines);
   assert.ok(ev.some((e) => e.type === "progress" && /read page 1 of a\.pdf/.test(e.text)));
   assert.ok(ev.some((e) => e.type === "note" && /tokens|context/i.test(e.text))); // the line under the answer
   const usage = ev.find((e) => e.type === "usage") as Extract<HarnessEvent, { type: "usage" }>; // the same numbers, structured

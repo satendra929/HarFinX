@@ -218,6 +218,32 @@ test("the list holds a calculation entry and the rows its operands were cited to
   assert.deepEqual(list.sources.entries.map((e) => placeKey({ file: e.file, page: e.page })), ["filings/p.pdf#61"]);
 });
 
+test("the list also comes cut up: citations by kind, lines about the list, and the closing note, as the same text in the same order", () => {
+  const l = working();
+  const refs = new RefNumbers();
+  markLine("Working capital was $12,416 million.", l, refs, (m) => `<${m}>`);
+  const list = buildCitationList(refs.decisions, refs.order, l);
+  assert.deepEqual(list.items.map((i) => [i.kind, i.ref]), [["calculation", 1], ["page", 2]]);
+  const [calcItem, pageItem] = list.items;
+  assert.ok(calcItem.kind === "calculation" && pageItem.kind === "page");
+  if (calcItem.kind === "calculation") assert.deepEqual(calcItem.inputsFrom, [2]);
+  if (pageItem.kind === "page") {
+    assert.equal(pageItem.file, "filings/p.pdf");
+    assert.equal(pageItem.page, 61);
+  }
+  assert.deepEqual(list.notListed, []);
+  assert.equal(list.note, CLOSING_LINE);
+  assert.deepEqual([...list.items.flatMap((i) => i.lines), ...list.notListed, list.note], list.lines); // the guard against the two shapes drifting apart
+  assert.equal(calcItem.lines[0], list.lines[0]);
+  assert.ok(!list.items.some((i) => i.lines.includes(CLOSING_LINE)), "the closing line is not a citation");
+});
+
+test("an answer with nothing to cite has an empty list in every shape", () => {
+  const l = working();
+  const list = buildCitationList([], [], l);
+  assert.deepEqual({ lines: list.lines, items: list.items, notListed: list.notListed, note: list.note }, { lines: [], items: [], notListed: [], note: "" });
+});
+
 test("a calculation that does not fit with its operands within the limit is not marked, and the list never has a dangling 'inputs from'", () => {
   const l = new Ledger();
   l.addUser("q");
