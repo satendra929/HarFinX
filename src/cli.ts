@@ -10,9 +10,9 @@ import { PROJECT_ROOT } from "./workspace.ts";
 import { friendlyError } from "./errors.ts";
 import { dim } from "./engine.ts";
 import { createSession } from "./session.ts";
-import { skillsBanner } from "./skills/listing.ts";
 import { FORMULA_REPORT, FUNCTIONS } from "./calc/functions.ts";
-import { formulasBanner, formulasListing } from "./calc/formulas.ts";
+import { formulasListing } from "./calc/formulas.ts";
+import { legacyWorkspaceHint, sessionBanner, workspaceLine } from "./startup.ts";
 
 /** Where a cloud provider's model is chosen (the model is fixed for a run; only Ollama can switch). */
 const CLOUD_MODEL_HINT: Record<Exclude<Provider, "ollama">, string> = {
@@ -26,8 +26,19 @@ const linkSupported = !!process.stdout.isTTY && !!(process.env.WT_SESSION || pro
 async function main(): Promise<void> {
   const parsed = parseArgs(process.argv.slice(2));
   if (parsed.error) throw new Error(parsed.error);
-  const cfg = loadConfig({ model: parsed.model });
+  const cfg = loadConfig({ model: parsed.model, workspace: parsed.workspace });
   if (parsed.model && cfg.provider !== "ollama") throw new Error(`--model applies to local Ollama models. ${CLOUD_MODEL_HINT[cfg.provider]}`);
+
+  if (parsed.ui) {
+    // The web page: the same settings, the same engine. Imported only now, so the chat's start is as before.
+    const { startUi } = await import("./ui/server.ts");
+    await startUi(cfg);
+    return;
+  }
+
+  // The old default folder is no longer where the chat looks: say so before the new one is created.
+  const hint = legacyWorkspaceHint(cfg);
+  if (hint) console.log(dim(hint));
 
   // One session (src/session.ts): the model client, the workspace (the single folder the harness may touch), the audit log
   // (fail closed), the skills, the page scorer, the saved facts and the engine. Startup notes are printed as they happen.
@@ -39,14 +50,8 @@ async function main(): Promise<void> {
     links: linkSupported,
   });
   const { engine } = session;
-  const { modelIsLocal, filesEnabled, skills, facts } = session.info;
+  const { modelIsLocal, facts } = session.info;
   const modelId = () => engine.modelId();
-  // For a model that is not on this machine the start says that what it reads is sent to the provider.
-  const workspaceLine = !filesEnabled
-    ? "File access: OFF (ALLOW_CLOUD_FILES=off): this model is not on this machine, so no workspace file is read."
-    : modelIsLocal
-      ? `Workspace (the only folder the harness may read): ${session.workspaceRoot}`
-      : `Workspace (the only folder the harness may read): ${session.workspaceRoot}. Files the model reads there are sent to the provider; put only the files you mean to share in it.`;
   const { ask } = engine;
 
   // /model: list the models installed in Ollama, or switch to one for the rest of the session. The conversation
@@ -87,31 +92,15 @@ async function main(): Promise<void> {
 
   // One-off mode: npm start -- [--model name] "question"
   if (parsed.prompt) {
-    if (!modelIsLocal) console.error(`${cfg.provider}/${modelId()}: ${workspaceLine}`); // stderr, plain text: the answer on stdout stays clean for scripts and redirects
+    if (!modelIsLocal) console.error(`${cfg.provider}/${modelId()}: ${workspaceLine(session.info, session.workspaceRoot)}`); // stderr, plain text: the answer on stdout stays clean for scripts and redirects
     process.exitCode = (await ask(parsed.prompt)) ? 0 : 1;
     await session.close();
     return;
   }
 
   // Chat mode
-  if (!cfg.envFileFound) console.log(dim("No .env found: settings come from the environment or their defaults (/settings lists them; .env.example explains each)."));
-  console.log(`HarFinX chat —${cfg.provider}/${modelId()}`);
-  console.log(
-    modelIsLocal
-      ? dim("Model: local (nothing leaves this machine)")
-      : cfg.provider === "ollama"
-        ? "Model: REMOTE Ollama server (prompts and any file contents are sent to it)"
-        : cfg.provider === "bedrock"
-          ? `Model: CLOUD (Amazon Bedrock, ${cfg.bedrockRegion}; prompts and any file contents are sent to it)`
-          : "Model: CLOUD (prompts and any file contents are sent to the provider)",
-  );
-  console.log(modelIsLocal ? dim(workspaceLine) : workspaceLine);
-  console.log(dim(`Audit log: ${session.auditPath}`));
-  const skillsLine = skillsBanner(skills, filesEnabled);
-  if (skillsLine) console.log(dim(skillsLine));
-  const formulasLine = formulasBanner(FORMULA_REPORT);
-  if (formulasLine) console.log(formulasLine);
-  if (facts) console.log(dim(`Saved facts: ${facts.mode} mode, ${facts.facts} facts and ${facts.notes} notes in this workspace${facts.skipped ? ` (${facts.skipped} unreadable lines skipped)` : ""}`));
+  // The banner (src/startup.ts): the same lines for every front end; the terminal dims some of them.
+  for (const l of sessionBanner({ cfg, modelId: modelId(), info: session.info, workspaceRoot: session.workspaceRoot, auditPath: session.auditPath })) console.log(l.dim ? dim(l.text) : l.text);
   console.log(dim(`Commands: /model (list or switch the model), /context (memory level), /usage (tokens used and the limits), /settings (every setting and where it came from), /files (list the files and the filing each is), /skills (the loaded skills), /formulas (every calculator formula; /formulas <name> for one)${facts ? ", /facts (saved facts; /facts save, /facts forget <id>), /remember <note>" : ""}, /new (clear conversation), exit. Ctrl+C stops an answer; at the prompt it quits.\n`));
 
   const rl = createInterface({ input: process.stdin, output: process.stdout });

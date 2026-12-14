@@ -20,6 +20,7 @@ HarFinX reads files in one workspace folder and talks to a local model by defaul
 - file contents or questions leaving the machine when a local model is configured
 - secrets or personal data written to logs or output
 - a crafted file (PDF or text) that makes the harness run code, exhaust memory, or call a tool it should not
+- the web page (`src/ui/`, started with `--ui`): reaching it from another machine, site or origin, getting past its per-launch token, reading a file outside a session's own workspace folder through it, or script from an answer or a PDF running in the page
 
 ## Out of scope
 
@@ -29,4 +30,4 @@ HarFinX reads files in one workspace folder and talks to a local model by defaul
 
 ## Handling your data
 
-The audit log (`audit/`) holds your questions, answers and file contents. It stays on your machine and is git-ignored. Do not attach it, or any file from your workspace, to a public report.
+The audit log (`audit/`) and your workspaces (`workspaces/`) hold your questions, answers and file contents. They stay on your machine and are git-ignored. Do not attach it, or any file from your workspace, to a public report.

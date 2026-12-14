@@ -26,6 +26,7 @@ test("parseArgs: a missing value or an unknown option is an error, not a questio
   assert.match(parseArgs(["--model", "--other"]).error!, /needs a model name/);
   assert.match(parseArgs(["--model="]).error!, /needs a model name/);
   assert.match(parseArgs(["--fast", "hi"]).error!, /Unknown option --fast/);
+  assert.match(parseArgs(["--workspace"]).error!, /needs a workspace name/);
 });
 
 test("parseInstalled reads Ollama's tag list and tolerates odd bodies", () => {
@@ -65,4 +66,14 @@ test("reasoning profile by model: Gemma has no thinking-off switch; other Ollama
   assert.deepEqual(reasoningProfile("ollama", undefined, "qwen3:14b").thinkingOff, { reasoning_effort: "none" });
   assert.deepEqual(reasoningProfile("ollama").thinkingOff, { reasoning_effort: "none" }); // no model given: provider default
   assert.equal(reasoningProfile("anthropic", undefined, "gemma-looking-name").history, "keep"); // families are per provider
+});
+
+test("parseArgs: --workspace and --ui", () => {
+  assert.deepEqual(parseArgs(["--workspace", "acme"]), { model: undefined, workspace: "acme", prompt: "" });
+  assert.deepEqual(parseArgs(["--workspace=acme", "--model", "gemma", "Net", "sales?"]), { model: "gemma", workspace: "acme", prompt: "Net sales?" });
+  assert.deepEqual(parseArgs(["--ui"]), { model: undefined, ui: true, prompt: "" });
+  assert.deepEqual(parseArgs(["--ui", "--model", "qwen"]), { model: "qwen", ui: true, prompt: "" });
+  assert.match(parseArgs(["--ui", "What", "is", "EBITDA?"]).error!, /takes no question/);
+  assert.match(parseArgs(["--ui", "--workspace", "acme"]).error!, /--workspace does not apply/);
+  assert.match(parseArgs(["--workspace="]).error!, /needs a workspace name/);
 });

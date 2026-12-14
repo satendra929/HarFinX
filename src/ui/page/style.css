@@ -1,0 +1,197 @@
+:root { --bg: #f6f7f9; --panel: #fff; --line: #d5d9df; --text: #1b1f24; --muted: #5d6673; --accent: #1d4f86; --warn: #8a4b0c; --err: #a12626; font-family: "Segoe UI", Helvetica, Arial, sans-serif; color: var(--text); }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); height: 100vh; display: flex; flex-direction: column; font-size: 14px; }
+#bar { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.brand { font-size: 16px; }
+#sessions { display: flex; gap: 6px; flex: 1; overflow-x: auto; }
+#sessions button { height: auto; padding: 4px 10px; border: 1px solid var(--line); background: var(--bg); border-radius: 14px; cursor: pointer; }
+#sessions button:hover:not(.current) { background: #e9edf2; }
+#sessions button.current { background: var(--accent); color: #fff; border-color: var(--accent); }
+#sessions button.busy::after { content: " …"; }
+#model-badge { padding: 3px 10px; border: 1px solid var(--warn); border-radius: 12px; background: #fff6e9; color: var(--warn); font-size: 12px; white-space: nowrap; }
+#model-badge[hidden] { display: none; }
+#status { color: var(--err); font-size: 12px; max-width: 40%; }
+#layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px minmax(480px, 1fr) 380px; gap: 10px; padding: 10px; }
+#left, #right { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+#left .panel { flex: 1; min-height: 0; }
+#right #citations { flex: 1; min-height: 0; }
+/* The source page is a small hint until a page is opened, then it shares the column with the citations. */
+#right #preview { flex: 0 0 auto; }
+#right #preview.open { flex: 2; min-height: 0; }
+#preview h2 { display: flex; justify-content: space-between; align-items: center; }
+#preview-close { height: 24px; width: 24px; padding: 0; line-height: 1; }
+#preview-bar { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-bottom: 1px solid var(--line); }
+#preview-bar[hidden] { display: none; }
+#preview-bar button { height: 26px; min-width: 28px; padding: 0 6px; }
+#preview-bar .spacer { flex: 1; }
+#preview-pos { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#preview-body.page-view { background: #e6e9ee; padding: 8px; text-align: center; }
+#preview-body canvas { background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .25); max-width: none; }
+.ref .ref-btn { height: 24px; padding: 0 8px; font-size: 12px; margin-left: 6px; }
+.ref.previewing { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; display: flex; flex-direction: column; overflow: hidden; }
+.panel h2 { margin: 0; padding: 6px 10px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); border-bottom: 1px solid var(--line); }
+.body { padding: 8px 10px; overflow: auto; flex: 1; margin: 0; }
+.muted { color: var(--muted); }
+.error { color: var(--err); min-height: 1.2em; }
+#files-body { list-style: none; }
+#files-body li { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
+#files-body .size { color: var(--muted); white-space: nowrap; }
+#files.dragging { outline: 2px dashed var(--accent); outline-offset: -3px; background: #eef4fb; }
+#files h2 { display: flex; align-items: center; justify-content: space-between; padding-top: 3px; padding-bottom: 3px; }
+#add-files { width: 24px; height: 24px; padding: 0; font-size: 18px; line-height: 1; text-transform: none; letter-spacing: 0; }
+#drop-note { padding: 6px 10px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+#drop-note div.warn { color: var(--warn); }
+#chat { min-height: 0; min-width: 0; position: relative; }
+/* Once the user has dragged the divider the chat has a fixed width and the citations column takes what is left. */
+#layout.custom { grid-template-columns: 260px var(--chat-w) minmax(380px, 1fr); }
+#chat-resize { position: absolute; top: 0; bottom: 0; right: 0; width: 7px; cursor: col-resize; touch-action: none; }
+#chat-resize:hover, #chat-resize.dragging { background: var(--accent); opacity: .35; }
+#chat-resize:focus-visible { background: var(--accent); opacity: 1; outline: 2px solid var(--accent); outline-offset: -2px; }
+body.resizing { cursor: col-resize; user-select: none; }
+#transcript { display: flex; flex-direction: column; gap: 14px; }
+.turn .user { align-self: flex-end; background: #e8eef6; border-radius: 8px; padding: 6px 10px; white-space: pre-wrap; }
+/* States are said in words as well as colour: "Steps" over the working lines, "Warning:" and "Error:" in front of the rest. */
+.turn .progress { color: var(--muted); font-size: 12px; margin: 6px 0; }
+.turn .progress summary { cursor: pointer; margin-bottom: 2px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
+.turn .progress:not([open]) summary { margin-bottom: 0; }
+.turn .progress div.warn { color: var(--warn); background: #fff6e9; border-left: 3px solid var(--warn); padding: 2px 8px; margin: 2px 0; }
+.turn .progress div.warn::before, .turn .note.warn::before { content: "Warning: "; font-weight: 600; }
+/* The answer is a quiet document: type does the work, colour is for the marks and the states. */
+.turn .answer { padding: 12px 14px; border: 1px solid var(--line); border-radius: 6px; margin: 6px 0; background: #fff; overflow-wrap: break-word; }
+.turn .answer.selected { border: 2px solid var(--accent); padding: 11px 13px; }
+.turn .answer.partial { border-style: dashed; background: #fffaf2; }
+.turn .answer.reasoning { border-style: dashed; background: #f6f7f9; }
+.turn .answer.withheld { border-left: 4px solid var(--err); }
+.turn .answer .kind { font-size: .75rem; font-weight: 600; color: var(--warn); margin-bottom: 6px; }
+.turn .answer.withheld .kind { color: var(--err); }
+.turn .answer .note { margin-top: 10px; padding: 3px 8px; border-left: 3px solid var(--warn); color: var(--warn); font-size: .78rem; }
+.answer-body { font-size: .9375rem; line-height: 1.55; color: var(--text); }
+.answer-body > :first-child { margin-top: 0; }
+.answer-body > :last-child { margin-bottom: 0; }
+.answer-body p, .answer-body ul, .answer-body ol, .answer-body .a-h, .answer-body blockquote { max-width: 40rem; }
+.answer-body p { margin: 0 0 .7em; }
+.answer-body .a-h { font-weight: 600; line-height: 1.3; margin: 1.3em 0 .35em; }
+.answer-body h3.a-h { font-size: 1.0625rem; }
+.answer-body h4.a-h { font-size: .9375rem; }
+.answer-body ul, .answer-body ol { margin: .3em 0 .8em; padding-left: 1.3em; }
+.answer-body li { margin: .2em 0; }
+.answer-body li::marker { color: var(--muted); }
+.answer-body li > ul, .answer-body li > ol { margin: .2em 0; }
+.answer-body strong { font-weight: 600; }
+.answer-body code { font: .875em Consolas, "Cascadia Mono", monospace; background: #f3f5f8; padding: .05em .3em; border-radius: 3px; overflow-wrap: anywhere; }
+.answer-body pre { background: #f3f5f8; padding: 8px 10px; border-radius: 4px; overflow-x: auto; font-size: 12.5px; margin: .6em 0; }
+.answer-body pre code { background: none; padding: 0; font-size: inherit; overflow-wrap: normal; }
+.answer-body hr { border: 0; border-top: 1px solid var(--line); margin: 1.2em 0; }
+.answer-body blockquote { margin: .6em 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--muted); }
+.fig { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bind { white-space: nowrap; }
+/* A table in an answer: figures right-aligned in tabular numerals, scrolls sideways with its first column kept in view. */
+.tbl-wrap { overflow-x: auto; margin: .6em 0 1em; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.tbl-wrap table { border-collapse: collapse; width: max-content; font-size: .8125rem; font-variant-numeric: tabular-nums; }
+.tbl-wrap th, .tbl-wrap td { padding: 5px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid #e3e6ea; }
+.tbl-wrap thead th { font-weight: 600; color: #3f4854; background: #f3f5f8; border-bottom: 1px solid #7f8896; }
+.tbl-wrap tbody th { font-weight: 400; }
+.tbl-wrap .num { text-align: right; white-space: nowrap; }
+.tbl-wrap .al-right { text-align: right; }
+.tbl-wrap .al-center { text-align: center; }
+.tbl-wrap tbody tr:hover > * { background: #f8fafc; }
+.tbl-wrap tbody tr:last-child > * { border-bottom: 0; }
+.tbl-wrap th:first-child, .tbl-wrap td:first-child { position: sticky; left: 0; background: #fff; box-shadow: inset -1px 0 #e3e6ea; }
+.tbl-wrap thead th:first-child { background: #f3f5f8; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.turn .note { color: var(--muted); font-size: 12px; white-space: pre-wrap; }
+.turn .note.warn { color: var(--warn); background: #fff6e9; border-left: 3px solid var(--warn); padding: 3px 8px; }
+.turn .end-error { color: var(--err); font-size: 13px; white-space: pre-wrap; background: #fdeeee; border: 1px solid #e7b5b5; border-radius: 6px; padding: 6px 10px; }
+.turn .end-error::before { content: "Error: "; font-weight: 600; }
+/* The citation mark: raised without spreading the lines, a hit area larger than the glyphs, a clear hover and focus. */
+a.mark { position: relative; top: -.4em; vertical-align: baseline; font-size: .75rem; line-height: 0; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--accent); text-decoration: none; padding: 0 1px; border-radius: 3px; white-space: nowrap; cursor: pointer; }
+a.mark::after { content: ""; position: absolute; inset: -6px -3px; }
+a.mark:hover, a.mark:focus-visible { background: var(--page-bg); text-decoration: underline; text-underline-offset: 2px; }
+a.mark.calc { text-decoration: underline dotted; text-underline-offset: 2px; }
+a.mark.calc:hover, a.mark.calc:focus-visible { text-decoration: underline solid; }
+a.mark.find { background: #fff4d6; }
+a.mark.dead { color: var(--muted); text-decoration: underline dashed; cursor: default; }
+a.mark.dead:hover { background: none; }
+#ask-form { display: flex; gap: 8px; padding: 8px; border-top: 1px solid var(--line); }
+#question { flex: 1; resize: none; font: inherit; padding: 8px 10px; border: 1px solid #b9c0ca; border-radius: 6px; background: #fff; }
+#question:disabled { background: #f3f4f6; }
+/* One button look: a quiet default and a filled "primary" for the one next step. */
+button { font: inherit; height: 30px; padding: 0 12px; border: 1px solid #b9c0ca; border-radius: 5px; background: #fff; color: var(--text); cursor: pointer; }
+button:hover:not(:disabled) { background: #f0f3f7; }
+button:disabled { color: #7d8591; background: #f3f4f6; border-color: var(--line); cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary:hover:not(:disabled) { background: #173f6c; }
+button.primary:disabled { background: #a3b6cc; border-color: #a3b6cc; color: #fff; }
+/* Keyboard focus is always visible. */
+button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Citation kinds: each has a colour and a word, so the difference never rests on colour alone. */
+:root { --page: #1d6fb8; --page-bg: #e3effa; --page-ink: #14518a; --calc: #8a3fb0; --calc-bg: #f1e6f8; --calc-ink: #66308a; }
+.ref { padding: 6px 8px; margin: 0 0 8px; border-left: 4px solid var(--line); border-radius: 0 4px 4px 0; font-size: 12px; }
+.ref.page { border-left-color: var(--page); }
+.ref.calculation { border-left-color: var(--calc); background: #fbf8fd; }
+.ref.unlisted { border-left-style: dashed; color: var(--muted); }
+.ref.closing { border-left: none; padding-left: 0; color: var(--muted); }
+.ref.flash { background: #fff4d6; }
+.ref-head { overflow-wrap: anywhere; }
+.ref .num { font-weight: 600; margin-right: 2px; }
+.ref-body { margin-top: 4px; font-family: Consolas, monospace; font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: pre-wrap; overflow-x: auto; }
+/* A page entry is a quote of a table: columns stay lined up (scroll sideways rather than wrap) and the matched figure is marked. */
+.ref.page .ref-body { white-space: pre; background: #f6f7f9; border-radius: 4px; padding: 6px 8px; }
+.ref-body .hit { background: #fff1b8; font-weight: 700; border-radius: 2px; box-shadow: 0 0 0 1px #e0c060; }
+.ref-body .assumed { color: var(--warn); }
+.ref-body .where, .ref-body .def { color: var(--muted); }
+.tag { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 3px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; background: var(--line); color: #3f4854; }
+.tag.page { background: var(--page-bg); color: var(--page-ink); }
+.tag.calculation { background: var(--calc-bg); color: var(--calc-ink); }
+#citations { position: relative; }
+#citations h2 { display: flex; align-items: center; justify-content: space-between; padding-top: 3px; padding-bottom: 3px; }
+#cite-info { width: 24px; height: 24px; padding: 0; border: 1px solid var(--muted); border-radius: 50%; background: var(--panel); color: var(--muted); font: italic 700 14px Georgia, serif; line-height: 1; text-transform: none; cursor: pointer; }
+#cite-info:hover, #cite-info:focus-visible, #cite-info[aria-expanded="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+#cite-info-pop { position: absolute; top: 38px; right: 8px; left: 8px; z-index: 2; padding: 8px 10px; background: #fff; border: 1px solid var(--accent); border-radius: 6px; box-shadow: 0 4px 12px rgba(0, 0, 0, .15); font-size: 12px; }
+.legend { margin-bottom: 8px; font-size: 12px; color: var(--muted); }
+a.mark.inline { position: static; font-size: inherit; line-height: inherit; font-weight: inherit; padding: 0; margin: 0; }
+a.mark.inline::after { content: none; }
+@media (forced-colors: active) {
+  .turn .answer.selected { outline: 2px solid Highlight; }
+  a.mark { color: LinkText; }
+}
+#details-body dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; }
+#details-body dt { color: var(--muted); }
+#details-body dd { margin: 0; overflow-wrap: anywhere; }
+#details-body meter { width: 100%; }
+#details-body .actions { margin-top: 8px; }
+dialog { border: 1px solid var(--line); border-radius: 8px; min-width: 340px; }
+#workspace-list { list-style: none; padding: 0; margin: 0 0 8px; max-height: 180px; overflow: auto; }
+#workspace-list button { width: 100%; text-align: left; margin: 2px 0; }
+dialog label { display: block; margin: 8px 0; }
+dialog input { width: 100%; padding: 5px; font: inherit; }
+dialog menu { display: flex; justify-content: flex-end; gap: 8px; padding: 0; }
+
+/* Under an answer and above a table: quiet text buttons that show when the answer is pointed at, focused or selected. */
+.answer-foot { display: flex; gap: 12px; margin-top: 10px; padding-top: 8px; border-top: 1px solid #eceff2; opacity: 0; }
+.turn .answer:hover .answer-foot, .turn .answer:focus-within .answer-foot, .turn .answer.selected .answer-foot { opacity: 1; }
+.copy-btn { height: 24px; padding: 0 8px; font-size: 12px; color: var(--muted); background: transparent; border-color: transparent; }
+.copy-btn:hover:not(:disabled), .copy-btn:focus-visible { color: var(--accent); background: var(--page-bg); border-color: var(--line); }
+.tbl-tools { display: flex; justify-content: flex-end; margin-top: .4em; }
+.tbl-tools + .tbl-wrap { margin-top: 0; }
+.ref.peek { background: #eef4fb; box-shadow: 0 0 0 1px var(--accent); }
+.mark-tip { position: fixed; z-index: 5; padding: 6px 10px; background: #fff; border: 1px solid var(--accent); border-radius: 6px; box-shadow: 0 4px 12px rgba(0, 0, 0, .18); font-size: 12px; line-height: 1.4; pointer-events: none; }
+.mark-tip[hidden] { display: none; }
+.mark-tip-head { font-weight: 600; overflow-wrap: anywhere; }
+.mark-tip-row { margin-top: 3px; font-family: Consolas, monospace; font-size: 12px; font-variant-numeric: tabular-nums; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.mark-tip-hint { margin-top: 4px; color: var(--muted); }
+@media (forced-colors: active) {
+  .mark-tip { border: 1px solid CanvasText; }
+  .copy-btn { border-color: ButtonText; }
+  .turn .answer { border-color: CanvasText; }
+}
+
+/* A narrow window (or a page zoomed to 200%): the citations go under the chat instead of beside it, so the page does not scroll sideways. */
+@media (max-width: 1180px) {
+  #layout, #layout.custom { grid-template-columns: 200px minmax(0, 1fr); grid-template-rows: minmax(60vh, 1fr) minmax(60vh, auto); overflow-y: auto; }
+  #left { grid-row: 1 / span 2; }
+  #chat { grid-column: 2; grid-row: 1; }
+  #right { grid-column: 2; grid-row: 2; }
+  #chat-resize { display: none; }
+}

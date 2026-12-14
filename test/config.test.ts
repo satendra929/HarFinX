@@ -147,3 +147,23 @@ test(".env.example names every setting, and each value written there is the sett
     assert.equal(parsed.shown, s.shown, `${s.name}=${value} in .env.example is not its default (${s.shown})`);
   }
 });
+
+test("workspaces: WORKSPACES_DIR holds them, the chat opens WORKSPACES_DIR/default, WORKSPACE_DIR overrides, --workspace beats both", () => {
+  const d = configFrom({});
+  assert.deepEqual([d.workspacesDir, d.workspaceDir, d.uiPort], ["workspaces", "workspaces/default", 8787]);
+  assert.equal(configFrom({ WORKSPACES_DIR: "all" }).workspaceDir, "all/default"); // the default follows the folder
+  assert.equal(configFrom({ WORKSPACES_DIR: "all", WORKSPACE_DIR: "elsewhere" }).workspaceDir, "elsewhere"); // an explicit folder wins
+  const named = configFrom({ WORKSPACES_DIR: "all", WORKSPACE_DIR: "elsewhere" }, undefined, { workspace: "acme" });
+  assert.equal(named.workspaceDir, "all/acme"); // --workspace wins over WORKSPACE_DIR
+  const shown = named.settings.find((s) => s.name === "WORKSPACE_DIR")!;
+  assert.deepEqual([shown.shown, shown.source], ["all/acme", "command line"]);
+  assert.throws(() => configFrom({}, undefined, { workspace: "../x" }), /plain name/);
+  assert.throws(() => configFrom({}, undefined, { workspace: "CON" }), /plain name/);
+});
+
+test("UI_PORT: a whole number from 0 (a free port) to 65535", () => {
+  assert.equal(configFrom({ UI_PORT: "0" }).uiPort, 0);
+  assert.equal(configFrom({ UI_PORT: "9000" }).uiPort, 9000);
+  assert.throws(() => configFrom({ UI_PORT: "70000" }), /UI_PORT must be a whole number from 0 to 65535/);
+  assert.throws(() => configFrom({ UI_PORT: "http" }), /UI_PORT/);
+});

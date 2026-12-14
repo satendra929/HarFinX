@@ -6,7 +6,7 @@ import { parseEnv } from "node:util";
 import { DEFAULT_OLLAMA_MODEL, resolveModel } from "./modelChoice.ts";
 import { readContextConfig, type ContextConfig } from "./contextSettings.ts";
 import { readOne, SettingsReader, type SettingInfo } from "./switches.ts";
-import { PROJECT_ROOT } from "./workspace.ts";
+import { checkWorkspaceName, PROJECT_ROOT } from "./workspace.ts";
 
 export type Provider = "ollama" | "anthropic" | "bedrock";
 
@@ -28,7 +28,12 @@ export interface Config {
   bedrockRegion: string;
   /** AWS_BEARER_TOKEN_BEDROCK: a Bedrock API key. Never shown or logged. */
   bedrockApiKey: string;
+  /** WORKSPACES_DIR: the folder that holds the workspaces, one subfolder each (the terminal opens one, the web page lists them). */
+  workspacesDir: string;
+  /** The folder the terminal chat opens: WORKSPACE_DIR, else WORKSPACES_DIR/default, or WORKSPACES_DIR/<name> after --workspace. */
   workspaceDir: string;
+  /** UI_PORT: the port of the web page (npm start -- --ui); 0 picks a free one. */
+  uiPort: number;
   auditDir: string;
   /** ALLOW_CLOUD_FILES (default on; off is the opt-out): file tools also work with a model that is not on this machine. They still reach the workspace folder only, and the start says that the files a model reads are sent to the provider. */
   allowCloudFiles: boolean;
@@ -43,7 +48,7 @@ export interface Config {
   emptyReplyNudge: boolean;
   /** FILE_LIST_FIRST=off: do not put the file list in the first message (for A/B runs). */
   fileListFirst: boolean;
-  /** STATEMENT_TOOL=on: add the get_line_item tool and its prompt sentence. Off by default: the first live run (2026-11-15) showed no net gain. */
+  /** STATEMENT_TOOL=on: add the get_line_item tool and its prompt sentence. Experimental, off by default. */
   statementTool: boolean;
   /** FIGURE_FALLBACK: what happens to a figure that cannot be cited after the one repair: `redact` (default) removes the sentence, `warn` prints the answer and a warning line. */
   figureFallback: "redact" | "warn";
@@ -128,7 +133,7 @@ export const parseTemperature = (raw: string | undefined): number | undefined =>
  * The settings from these variables (`env`) and this .env text (none by default). Pure: tests use it, so a local .env never
  * changes a test. A bad value, or a key in .env that is no setting, stops it with every problem named at once.
  */
-export function configFrom(env: Readonly<Record<string, string | undefined>>, dotenvText?: string, overrides: { model?: string } = {}): Config {
+export function configFrom(env: Readonly<Record<string, string | undefined>>, dotenvText?: string, overrides: { model?: string; workspace?: string } = {}): Config {
   const r = new SettingsReader(env, dotenvText === undefined ? {} : parseEnv(dotenvText.replace(/^﻿/, ""))); // Windows tools often start a UTF-8 file with a byte-order mark
   const experiment = { category: "experiment" } as const;
   const rollback = { category: "rollback" } as const;
@@ -136,6 +141,7 @@ export function configFrom(env: Readonly<Record<string, string | undefined>>, do
   const ollamaModel = r.text("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL);
   const temperature = OLLAMA_TEMPERATURE(r);
   const skillsDir = r.text("SKILLS_DIR", "skills");
+  const workspacesDir = r.text("WORKSPACES_DIR", "workspaces");
   const cfg: Config = {
     provider,
     ollamaModel: resolveModel(overrides.model?.trim() || ollamaModel),
@@ -148,7 +154,9 @@ export function configFrom(env: Readonly<Record<string, string | undefined>>, do
     bedrockModel: r.text("BEDROCK_MODEL", DEFAULT_BEDROCK_MODEL),
     bedrockRegion: r.text("BEDROCK_REGION", DEFAULT_BEDROCK_REGION),
     bedrockApiKey: r.text("AWS_BEARER_TOKEN_BEDROCK", "", { secret: true }),
-    workspaceDir: r.text("WORKSPACE_DIR", "workspace"),
+    workspacesDir,
+    workspaceDir: r.text("WORKSPACE_DIR", `${workspacesDir}/default`),
+    uiPort: r.int("UI_PORT", 0, 65535, 8787),
     auditDir: r.text("AUDIT_DIR", "audit"),
     allowCloudFiles: r.onOff("ALLOW_CLOUD_FILES", true),
     skillsDir,
@@ -174,14 +182,19 @@ export function configFrom(env: Readonly<Record<string, string | undefined>>, do
   };
   r.done();
   if (overrides.model?.trim()) r.override("OLLAMA_MODEL", cfg.ollamaModel); // --model wins: the record says so
+  if (overrides.workspace !== undefined) {
+    // --workspace wins over WORKSPACE_DIR: it opens workspaces/<name>
+    cfg.workspaceDir = `${cfg.workspacesDir}/${checkWorkspaceName(overrides.workspace)}`;
+    r.override("WORKSPACE_DIR", cfg.workspaceDir);
+  }
   return cfg;
 }
 
 /** The switches' defaults (nothing set, no .env): the engine's defaults, so the CLI and an engine built elsewhere agree. */
 export const DEFAULT_FEATURES: Readonly<Features> = Object.freeze(featuresOf(configFrom({})));
 
-/** The settings of this run: the process environment and the project's .env (if there is one). `overrides.model` (the --model flag) wins over OLLAMA_MODEL; either may be a short name such as "gemma". */
-export function loadConfig(overrides: { model?: string } = {}): Config {
+/** The settings of this run: the process environment and the project's .env (if there is one). `overrides.model` (the --model flag) wins over OLLAMA_MODEL; either may be a short name such as "gemma". `overrides.workspace` (--workspace) wins over WORKSPACE_DIR. */
+export function loadConfig(overrides: { model?: string; workspace?: string } = {}): Config {
   return configFrom(process.env, readDotenv(), overrides);
 }
 

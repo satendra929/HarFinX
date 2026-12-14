@@ -6,7 +6,7 @@
 
 ## What it does
 
-Put filings and reports (10-K, 10-Q, earnings releases) in one folder and ask questions about them in a terminal chat. The agent finds the right pages, reads them, and answers with citations.
+Put filings and reports (10-K, 10-Q, earnings releases) in one folder and ask questions about them in a terminal chat or in a local web page. The agent finds the right pages, reads them, and answers with citations.
 
 - **Cited figures.** Every figure in an answer is a quote from a page the model read, a calculator result, or a number from your question. Each one carries a mark such as `[1]` that leads to the file, page and row. A figure that cannot be traced is left out.
 - **Exact arithmetic.** The model never does maths itself. A decimal calculator does, using standard finance formulas (margins, liquidity, leverage, growth, returns) kept in an editable `formulas.json`.
@@ -40,10 +40,11 @@ You need:
 ```
 npm install
 copy .env.example .env
-npm start
+npm start             # the chat in this terminal
+npm run ui           # the same, in a web page (the same as npm start -- --ui)
 ```
 
-Put your files in `workspace/` (created on first run) and ask, for example: *What was the company's net working capital at the end of 2021?* For a single answer without the chat, use `npm start -- "your question"`.
+Both modes use the same settings (`.env`), the same engine and the same folders. Your files live in workspaces: one folder each under `workspaces/`. The chat opens `workspaces/default` (created on first run); `npm start -- --workspace acme` opens `workspaces/acme`. Put your PDFs there and ask, for example: *What was the company's net working capital at the end of 2021?* For a single answer without the chat, use `npm start -- "your question"`.
 
 In chat:
 
@@ -56,6 +57,10 @@ In chat:
 | `/formulas`, `/skills`, `/facts` | What the calculator, skills and saved facts have loaded |
 | `/settings` | Every setting and where it came from |
 | `/new`, `exit` | Clear the conversation; quit (Ctrl+C stops an answer) |
+
+## The web page
+
+`npm run ui` (the same as `npm start -- --ui`) prints an address to open in your browser. The page runs on `127.0.0.1` only, and the address carries a one-off token (`UI_PORT` in `.env` changes the port). It lists every workspace under `workspaces/`: pick or name one, drop your PDFs on it, and ask. The answer is formatted, with its figure marks linked to the citations at the right, and "View page" draws the cited PDF page. Settings are the same as in the chat. If your `.env` selects a remote model, the page says so in its top bar, and the files you ask about are sent to that provider.
 
 ## How answers are checked
 
@@ -82,5 +87,5 @@ Settings live in `.env`, and `.env.example` explains every option. The ones you 
 ## More
 
 - **Evaluation:** `eval/` runs questions from the public FinanceBench sample through the real CLI. It downloads the dataset on demand, and the scores are not comparable to published results.
-- **Code:** `src/` holds the harness (`engine.ts` does the work around one question, `tools/`, `documents/` reads PDFs, `calc/` is the calculator). Tests are in `test/`; run them with `npm test` (no model needed).
+- **Code:** `src/` holds the harness (`engine.ts` does the work around one question, `tools/`, `documents/` reads PDFs, `calc/` is the calculator). `src/ui/` is the web page (the server, and `src/ui/page/` the page). Tests are in `test/` (the page's in `test/ui/`); run them with `npm test` (no model needed).
 - **License:** MIT, see [LICENSE](LICENSE). Licences of dependencies: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

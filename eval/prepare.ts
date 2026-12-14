@@ -27,8 +27,9 @@ export async function loadDataset(): Promise<string> {
 async function main(): Promise<void> {
   const picked = selectPilot(parseDataset(await loadDataset()));
   const cfg = loadConfig();
-  ensureWorkspaceDir(cfg.workspaceDir);
-  const ws = openWorkspace(cfg.workspaceDir);
+  const workspaceDir = "workspace"; // the evidence files have their own folder, whatever workspace the chat opens by default
+  ensureWorkspaceDir(workspaceDir);
+  const ws = openWorkspace(workspaceDir);
   const dir = path.join(ws.root, "eval");
   fs.mkdirSync(dir, { recursive: true });
   for (const rec of picked) {

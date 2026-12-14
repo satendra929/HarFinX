@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HarFinX</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header id="bar">
+    <strong class="brand">HarFinX</strong>
+    <nav id="sessions" aria-label="Open sessions"></nav>
+    <span id="model-badge" hidden></span>
+    <button id="new-session" type="button">New session</button>
+    <span id="status" role="status"></span>
+  </header>
+
+  <main id="layout">
+    <aside id="left">
+      <section id="details" class="panel"><h2>Session</h2><div id="details-body" class="body muted">No session open.</div></section>
+      <section id="files" class="panel"><h2><span>Workspace files</span><button id="add-files" type="button" disabled aria-label="Add PDF files" title="Add PDF files">+</button></h2><input id="file-input" type="file" accept=".pdf,application/pdf" multiple hidden><ul id="files-body" class="body"></ul><div id="drop-note" aria-live="polite"></div></section>
+      <section id="left-free" class="panel"></section>
+    </aside>
+
+    <section id="chat" class="panel">
+      <div id="transcript" class="body"></div>
+      <div id="sr-status" class="visually-hidden" role="status"></div>
+      <form id="ask-form" autocomplete="off">
+        <textarea id="question" rows="2" placeholder="Ask about the filings in this workspace" disabled></textarea>
+        <button id="send" type="submit" class="primary" disabled>Send</button>
+        <button id="stop" type="button" disabled>Stop</button>
+      </form>
+      <div id="chat-resize" role="separator" aria-orientation="vertical" aria-label="Chat width: drag, or use the left and right arrow keys; double-click to reset" tabindex="0"></div>
+    </section>
+
+    <aside id="right">
+      <section id="citations" class="panel"><h2><span>Citations</span><button id="cite-info" type="button" hidden aria-label="About these citations" aria-expanded="false" aria-controls="cite-info-pop">i</button></h2><div id="cite-info-pop" role="note" hidden></div><div id="citations-body" class="body muted">Click an answer to see its references.</div></section>
+      <section id="preview" class="panel" aria-label="Source page">
+        <h2><span id="preview-title">Source page</span><button id="preview-close" type="button" hidden aria-label="Close the source page">×</button></h2>
+        <div id="preview-bar" hidden>
+          <button id="preview-prev" type="button" aria-label="Previous page">‹</button>
+          <span id="preview-pos" role="status"></span>
+          <button id="preview-next" type="button" aria-label="Next page">›</button>
+          <span class="spacer"></span>
+          <button id="preview-out" type="button" aria-label="Zoom out">−</button>
+          <button id="preview-in" type="button" aria-label="Zoom in">+</button>
+        </div>
+        <div id="preview-body" class="body muted">Use “View page” on a page citation to see where it is printed.</div>
+      </section>
+    </aside>
+  </main>
+
+  <dialog id="new-dialog">
+    <form method="dialog" id="new-form">
+      <h2>New session</h2>
+      <p class="muted">Pick a workspace folder, or name a new one.</p>
+      <ul id="workspace-list"></ul>
+      <label>New workspace name <input id="new-name" type="text" maxlength="64" autocomplete="off"></label>
+      <p id="new-error" class="error"></p>
+      <menu>
+        <button type="button" id="new-cancel">Cancel</button>
+        <button type="button" id="new-create">Create and open</button>
+      </menu>
+    </form>
+  </dialog>
+  <script src="/preview.js"></script>
+  <script src="/markdown.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

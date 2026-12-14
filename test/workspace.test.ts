@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ensureWorkspaceDir, openWorkspace, type Workspace } from "../src/workspace.ts";
+import { checkWorkspaceName, checkWorkspacesRoot, ensureWorkspaceDir, openWorkspace, type Workspace } from "../src/workspace.ts";
 
 let base: string;
 let ws: Workspace;
@@ -213,4 +213,28 @@ test("list: names the read path would refuse (devices, trailing dots or spaces) 
     assert.ok(!ws.list().files.some((f) => f.path.startsWith("trailing.txt")));
     fs.rmSync(odd);
   }
+});
+
+test("checkWorkspaceName: plain names only", () => {
+  for (const ok of ["default", "Acme Corp (2024)", "q3_review", "a.b"]) assert.equal(checkWorkspaceName(ok), ok);
+  for (const bad of ["", ".hidden", " lead", "trail.", "trail ", "../x", "a/b", "a\\b", "CON", "nul.txt", "x".repeat(65), 5, undefined]) assert.throws(() => checkWorkspaceName(bad), /plain name/, String(bad));
+});
+
+test("checkWorkspacesRoot: created inside the project, must exist outside it, never the project, home or a drive root, apart from audit and skills", () => {
+  const home = path.join(base, "home");
+  fs.mkdirSync(home, { recursive: true });
+  const made = checkWorkspacesRoot("workspaces", [], project, [home]);
+  assert.equal(made, fs.realpathSync.native(path.join(project, "workspaces"))); // created, inside the project
+  assert.equal(checkWorkspacesRoot("workspaces", [], project, [home]), made); // and again: it exists now
+  const outsideNew = path.join(base, "not-there");
+  assert.throws(() => checkWorkspacesRoot(outsideNew, [], project, [home]), /does not exist/);
+  assert.equal(checkWorkspacesRoot(outside, [], project, [home]), fs.realpathSync.native(outside)); // an existing folder elsewhere is fine
+  assert.throws(() => checkWorkspacesRoot(".", [], project, [home]), /is, or contains, the project folder/);
+  assert.throws(() => checkWorkspacesRoot(base, [], project, [home]), /is, or contains, (the project folder|your home folder)/); // a parent of the project
+  assert.throws(() => checkWorkspacesRoot(home, [], project, [home]), /is, or contains, your home folder/);
+  assert.throws(() => checkWorkspacesRoot(path.parse(base).root, [], project, [home]), /drive root/);
+  // audit and skills folders must not be inside the workspaces folder, nor contain it
+  assert.throws(() => checkWorkspacesRoot("workspaces", [{ label: "the audit folder", dir: "workspaces/audit" }], project, [home]), /overlaps the audit folder/);
+  assert.throws(() => checkWorkspacesRoot("workspaces", [{ label: "the skills folder", dir: "." }], project, [home]), /overlaps the skills folder|is, or contains/);
+  assert.doesNotThrow(() => checkWorkspacesRoot("workspaces", [{ label: "the audit folder", dir: "audit" }], project, [home]));
 });

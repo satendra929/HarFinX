@@ -12,6 +12,7 @@ All packages in the production dependency tree use permissive licences (MIT, Apa
 | @earendil-works/pi-agent-core | 1.5.2 | MIT | Mario Zechner (Earendil Works), https://github.com/earendil-works/pi |
 | decimal.js | 10.6.0 | MIT | Michael Mclaughlin |
 | unpdf | 2.1.0 | MIT | Johann Schopplich |
+| pdfjs-dist | 6.5.438 | Apache-2.0 | Mozilla, https://github.com/mozilla/pdf.js (the local web page's "View page" preview; its optional `@napi-rs/canvas` add-on, MIT, is installed with it but not used) |
 
 ## Licence texts of bundled third-party code
 

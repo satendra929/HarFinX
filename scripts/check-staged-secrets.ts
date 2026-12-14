@@ -21,6 +21,7 @@ const PATH_RULES: { rule: string; test: (p: string) => boolean }[] = [
   { rule: "credentials file", test: (p) => /(^|\/)(\.npmrc|\.netrc|credentials(\.json)?)$/.test(p) },
   { rule: "local settings file", test: (p) => /(^|\/)[^/]*\.local\.[^/]+$/.test(p) },
   { rule: "audit log", test: (p) => p.startsWith("audit/") },
+  { rule: "workspace data", test: (p) => /^workspaces?\//.test(p) },
 ];
 
 export const IGNORED_RULE = "ignored by git (staged with -f)";

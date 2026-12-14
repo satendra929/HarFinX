@@ -113,7 +113,7 @@ test("tool is sequential and its prompt footprint stays small", () => {
     assert.equal(tool.executionMode, "sequential");
     const size = tool.description.length + JSON.stringify(tool.parameters).length;
     assert.ok(size < 2600, `${shape}: ${size} characters`);
-    assert.ok(size < 2300, `${shape}: ${size} characters (the budget with the finance functions; raise it only on purpose: 2,150 to 2,300 on 2026-11-23 for the period_days parameter, 176 characters)`);
+    assert.ok(size < 2300, `${shape}: ${size} characters (the budget with the finance functions; raise it only on purpose)`);
   }
 });
 

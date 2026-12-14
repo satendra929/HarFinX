@@ -24,6 +24,10 @@ export function aliasOf(tag: string): string | undefined {
 export interface ParsedArgs {
   /** Value of --model, as typed (resolve it with resolveModel). */
   model?: string;
+  /** Value of --workspace: the name of the workspace to open (a folder under WORKSPACES_DIR). */
+  workspace?: string;
+  /** --ui: start the web page instead of the terminal chat. */
+  ui?: boolean;
   /** The rest, joined: the question for one-off mode. Empty means chat mode. */
   prompt: string;
   error?: string;
@@ -32,6 +36,8 @@ export interface ParsedArgs {
 /** Options are read only at the start (`--model gemma` or `--model=gemma`); everything after is the question. */
 export function parseArgs(argv: string[]): ParsedArgs {
   let model: string | undefined;
+  let workspace: string | undefined;
+  let ui = false;
   let i = 0;
   while (i < argv.length && argv[i].startsWith("--")) {
     const a = argv[i];
@@ -44,11 +50,26 @@ export function parseArgs(argv: string[]): ParsedArgs {
       model = a.slice("--model=".length);
       if (!model.trim()) return { prompt: "", error: "--model needs a model name, for example: --model gemma" };
       i += 1;
+    } else if (a === "--workspace") {
+      const v = argv[i + 1];
+      if (!v || v.startsWith("--")) return { prompt: "", error: "--workspace needs a workspace name, for example: --workspace acme" };
+      workspace = v;
+      i += 2;
+    } else if (a.startsWith("--workspace=")) {
+      workspace = a.slice("--workspace=".length);
+      if (!workspace.trim()) return { prompt: "", error: "--workspace needs a workspace name, for example: --workspace acme" };
+      i += 1;
+    } else if (a === "--ui") {
+      ui = true;
+      i += 1;
     } else {
-      return { prompt: "", error: `Unknown option ${a}. The only option is --model <name>.` };
+      return { prompt: "", error: `Unknown option ${a}. The options are --model <name>, --workspace <name> and --ui.` };
     }
   }
-  return { model, prompt: argv.slice(i).join(" ") };
+  const prompt = argv.slice(i).join(" ");
+  if (ui && prompt) return { prompt: "", error: "--ui starts the web page, which takes no question. Leave the question out, or leave --ui out." };
+  if (ui && workspace !== undefined) return { prompt: "", error: "--ui lists every workspace, so --workspace does not apply. Leave one of them out." };
+  return { model, ...(workspace !== undefined ? { workspace } : {}), ...(ui ? { ui } : {}), prompt };
 }
 
 /** Names of the models in the JSON body of Ollama's /api/tags, in the server's order. */

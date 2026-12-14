@@ -28,7 +28,7 @@ function diffOf(file: string, lines: string[], start = 1): string {
 }
 
 test("paths: environment, key and credential files are refused; .env.example and ordinary files pass", () => {
-  const refused = [".env", "config/.env.local", ".env.production", "certs/server.pem", "id_ed25519", ".npmrc", "x.local.json", "audit/s.jsonl"];
+  const refused = [".env", "config/.env.local", ".env.production", "certs/server.pem", "id_ed25519", ".npmrc", "x.local.json", "audit/s.jsonl", "workspaces/default/notes.txt", "workspace/eval/fb-1.txt"];
   const allowed = [".env.example", "src/config.ts", "src/documents/store.ts", "README.md", "test/env.test.ts"];
   assert.deepEqual(checkPaths(refused).map((f) => f.file), refused);
   assert.deepEqual(checkPaths(allowed), []);

@@ -55,6 +55,23 @@ const denied = () => new Error("not found or not allowed");
 const BAD_CHARS = /[<>:"|?*\u0000-\u001f]/;
 const DEVICE_NAME = /^(con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])$/i;
 
+/** A device name (CON, NUL, COM1 ...), with or without an extension. */
+export const isDeviceName = (name: string): boolean => DEVICE_NAME.test(name.split(".")[0].trim());
+
+// Plain names a person or a page may give: letters, digits, space, underscore, dash, dot and brackets; the first is a letter or digit.
+/** One workspace: a folder directly under the workspaces folder. */
+export const WORKSPACE_NAME = /^[\p{L}\p{N}][\p{L}\p{N} _.()\-]{0,63}$/u;
+/** A file name, or one folder name inside a workspace. */
+export const FILE_NAME = /^[\p{L}\p{N}][\p{L}\p{N} _.()\-]{0,127}$/u;
+
+/** The name when it is a usable workspace name; otherwise an Error that says what is allowed. */
+export function checkWorkspaceName(name: unknown): string {
+  if (typeof name !== "string" || !WORKSPACE_NAME.test(name) || /[. ]$/.test(name) || isDeviceName(name)) {
+    throw new Error("Use a plain name: letters, digits, spaces, dashes and underscores, up to 64 characters.");
+  }
+  return name;
+}
+
 export const fold = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
 
 /** True if `target` is strictly inside `root` (segment-wise, not a string-prefix check). */
@@ -100,6 +117,36 @@ export function ensureWorkspaceDir(dir: string, projectRoot: string = PROJECT_RO
   } catch {
     return undefined; // e.g. a parent is a file; openWorkspace reports it
   }
+}
+
+/**
+ * The folder that holds the workspaces (one subfolder each). It is created when it is missing and lies inside the project;
+ * anywhere else it must already exist. Refused when it is a drive root, your home folder, the project, or contains any of them,
+ * or when it overlaps one of `keepApart` (the audit folder, the skills folder). Returns its real path.
+ */
+export function checkWorkspacesRoot(
+  dir: string,
+  keepApart: { label: string; dir: string }[] = [],
+  projectRoot: string = PROJECT_ROOT,
+  homes: (string | undefined)[] = [os.homedir(), process.env.USERPROFILE],
+): string {
+  const requested = path.resolve(projectRoot, dir);
+  if (!fs.existsSync(requested)) {
+    if (!isInside(projectRoot, requested)) throw new Error(`The workspaces folder does not exist: ${requested}. Create it, or use a folder inside the project.`);
+    fs.mkdirSync(requested, { recursive: true });
+  }
+  const root = realOrNull(requested);
+  if (!root || !fs.statSync(root).isDirectory()) throw new Error(`The workspaces folder is not a directory: ${requested}`);
+  if (path.parse(root).root === root) throw new Error(`The workspaces folder cannot be a drive root: ${root}`);
+  for (const [label, p] of [["your home folder", homes[0]], ["your user profile", homes[1]], ["the project folder", projectRoot]] as const) {
+    const real = realOrNull(p);
+    if (real && (fold(real) === fold(root) || isInside(root, real))) throw new Error(`The workspaces folder ${root} is, or contains, ${label}. Pick a dedicated folder.`);
+  }
+  for (const k of keepApart) {
+    const other = realOrNull(path.resolve(projectRoot, k.dir)) ?? path.resolve(projectRoot, k.dir);
+    if (fold(other) === fold(root) || isInside(root, other) || isInside(other, root)) throw new Error(`The workspaces folder ${root} overlaps ${k.label} (${other}). Keep them apart.`);
+  }
+  return root;
 }
 
 /** Validate the folder at startup and return a handle. Throws a readable error on refusal. */

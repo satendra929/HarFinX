@@ -18,6 +18,8 @@ eval/scorer-input/
 logs/
 sessions/
 *.jsonl
+# Your workspaces: the filings and facts you work on. Local only.
+/workspaces/
 # Safety net against analyst files dropped outside workspace/ (csv/txt stay allowed for test fixtures)
 *.xlsx
 *.xlsm
